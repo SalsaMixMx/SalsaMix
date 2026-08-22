@@ -426,3 +426,10 @@ nav.bottomnav svg{width:23px;height:23px;}
 .badge.client-type.regular{background:#E8EEF7;color:#355A86;}
 .badge.client-type.pos{background:#F8E8C7;color:var(--gold-dark);}
 .badge.consignment{background:#F8E8C7;color:var(--gold-dark);}
+
+
+/* Corrección histórica de inventario */
+.inventory-reconcile-card{margin:0 0 16px;padding:14px;border:2px solid var(--gold);border-radius:14px;background:rgba(224,151,46,.10);display:grid;gap:10px;}
+.inventory-reconcile-title{font-size:16px;font-weight:900;color:var(--wine,#7A1F1B);}
+.inventory-reconcile-help{font-size:12px;line-height:1.45;color:var(--ink-light,#765b44);margin-top:3px;}
+.inventory-build-tag{font-size:10px;text-align:right;color:var(--ink-light,#765b44);margin:-4px 0 10px;opacity:.75;}

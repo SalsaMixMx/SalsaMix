@@ -1486,11 +1486,19 @@ function renderInventarioTab(){
   const summary = `<div class="report-summary">
     <div class="report-stat"><div class="label">Existencias</div><div class="value mono">${totalUnits}</div></div>
     <div class="report-stat"><div class="label">Alertas</div><div class="value mono">${lowCount}</div></div>
-  </div>
+  </div><div class="inventory-build-tag">Inventario · corrección histórica v3</div>
   <div class="btnrow" style="margin-bottom:12px;">
     <button class="btn btn-outline btn-sm" onclick="openModal('catalogManage',{editingId:null})">⚙️ Administrar productos</button>
-    ${isAdmin()?`<button class="btn btn-gold btn-sm" onclick="openPaidInventoryReconcile()">↻ Corregir ventas cobradas</button>`:''}
-  </div>`;
+  </div>
+  ${isAdmin()?`
+    <div class="inventory-reconcile-card">
+      <div>
+        <div class="inventory-reconcile-title">↻ Corregir ventas cobradas</div>
+        <div class="inventory-reconcile-help">Revisa notas históricas ya pagadas y descuenta únicamente las unidades que aún no tengan salida registrada.</div>
+      </div>
+      <button class="btn btn-gold btn-block" onclick="openPaidInventoryReconcile()">Revisar y corregir inventario</button>
+    </div>`:''}
+  `;
   if(sorted.length===0) return summary + `<div class="empty"><span class="big">📦</span>Agrega productos al catálogo para administrar inventario.</div>`;
   return summary + sorted.map(product=>{
     const status = stockStatus(product);

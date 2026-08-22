@@ -1,4 +1,4 @@
-const CACHE_NAME = 'salsamix-inventory-fix-v20260821';
+const CACHE_NAME = 'salsamix-inventory-history-v3-20260821';
 const APP_SHELL = [
   './',
   './index.html',
