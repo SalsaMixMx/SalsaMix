@@ -96,3 +96,7 @@ La impresión se realiza dentro de la aplicación para evitar páginas en blanco
 
 ## Tickets v2
 Impresión rápida mediante un documento aislado, con diseño compacto para 58 mm y 80 mm/PDF.
+
+
+## Corrección de inventario y cobros
+Los cobros ahora verifican y reparan de forma segura cualquier venta entregada cuyo movimiento de inventario no se hubiera aplicado, sin descontar dos veces el mismo ticket.

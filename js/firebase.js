@@ -37,10 +37,13 @@ const INITIAL_ADMIN_EMAIL = "josegonzalezcarrillo88@gmail.com";
 const app = initializeApp(firebaseConfig);
 const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  // Más estable en redes móviles, algunos routers y navegadores que presentan
+  // fallos de WebChannel/QUIC.
+  experimentalForceLongPolling: true,
 });
 const auth = getAuth(app);
 
-const SECURE_COLLECTIONS = ["clients", "notes", "payments", "catalog", "inventoryMovements", "visits", "purchases"];
+const SECURE_COLLECTIONS = ["clients", "notes", "payments", "catalog", "inventoryMovements", "visits"];
 const LEGACY_COLLECTION = "salsamixData";
 
 function profileRef(uid){ return doc(db, "users", uid); }
@@ -57,7 +60,6 @@ function normalizeItem(item, name, clientsById, currentUid){
   }
   if(name==="visits") result.sellerId=result.sellerId || result.createdBy || currentUid;
   if(name==="inventoryMovements") result.sellerId=result.sellerId || result.createdBy || currentUid;
-  if(name==="purchases") result.sellerId=result.sellerId || result.createdBy || currentUid;
   return result;
 }
 

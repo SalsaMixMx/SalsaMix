@@ -1,4 +1,4 @@
-const CACHE_NAME = 'salsamix-admin-v101';
+const CACHE_NAME = 'salsamix-inventory-fix-v20260821';
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,8 +7,8 @@ const APP_SHELL = [
   './js/app.js',
   './js/firebase.js',
   './assets/img/logo-header.png',
-  './assets/img/logo-ticket.png',
   './assets/img/logo-full.png',
+  './assets/img/logo-ticket.png',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png'
@@ -17,20 +17,19 @@ const APP_SHELL = [
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await Promise.all(APP_SHELL.map(async url => {
-      const response = await fetch(new Request(url, { cache: 'reload' }));
-      if (!response.ok) throw new Error(`No se pudo almacenar ${url}`);
-      await cache.put(url, response);
+    await Promise.allSettled(APP_SHELL.map(async url => {
+      try {
+        const response = await fetch(new Request(url, { cache: 'reload' }));
+        if (response && response.ok) await cache.put(url, response.clone());
+      } catch (error) {
+        console.warn('[SalsaMix SW] No se pudo precargar', url, error);
+      }
     }));
   })());
-  // No usamos skipWaiting aquí: la aplicación avisará al usuario
-  // y activará la versión nueva cuando pulse "Actualizar ahora".
 });
 
 self.addEventListener('message', event => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
-  }
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {
@@ -45,11 +44,8 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-
-  // Firebase, mapas, fuentes y otros servicios externos mantienen su propia caché.
   if (url.origin !== self.location.origin) return;
 
-  // Navegación: primero red, caché como respaldo. Así index.html se actualiza rápido.
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
@@ -66,7 +62,6 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Archivos de la app: caché rápida y actualización en segundo plano.
   event.respondWith((async () => {
     const cached = await caches.match(request);
     const networkPromise = fetch(request, { cache: 'no-cache' }).then(async response => {
@@ -76,7 +71,6 @@ self.addEventListener('fetch', event => {
       }
       return response;
     }).catch(() => null);
-
     if (cached) {
       event.waitUntil(networkPromise);
       return cached;

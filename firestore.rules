@@ -2,8 +2,11 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    function primaryAdmin() {
+      return signedIn() && request.auth.uid == 'ftjGSPh9PNNoedA9qBRoytL0hly2';
+    }
     function initialAdmin() {
-      return signedIn() && request.auth.token.email == 'josegonzalezcarrillo88@gmail.com';
+      return primaryAdmin() || (signedIn() && request.auth.token.email == 'josegonzalezcarrillo88@gmail.com');
     }
     function userProfile() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
@@ -16,6 +19,13 @@ service cloud.firestore {
     }
     function ownSeller(sellerId) {
       return activeUser() && sellerId == request.auth.uid;
+    }
+
+    // Acceso total del administrador principal. Esta regla se superpone a las reglas
+    // específicas de vendedor y evita que una consulta de administrador sea rechazada
+    // por restricciones basadas en campos como assignedTo o sellerId.
+    match /{adminDocument=**} {
+      allow read, write: if primaryAdmin();
     }
 
     match /users/{userId} {
@@ -89,11 +99,6 @@ service cloud.firestore {
       allow read: if admin() || ownSeller(resource.data.sellerId);
       allow create: if admin() || ownSeller(request.resource.data.sellerId);
       allow update, delete: if admin();
-    }
-
-
-    match /purchases/{purchaseId} {
-      allow read, create, update, delete: if admin();
     }
 
     // La estructura antigua queda disponible únicamente para el administrador durante la migración.
