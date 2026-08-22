@@ -373,29 +373,93 @@ function getStockShortages(items){
 function addInventoryMovement(productId, type, quantity, details={}){
   inventoryMovements.push({ id:uid(), productId, type, quantity:Number(quantity)||0, date:details.date||todayISO(), createdAt:new Date().toISOString(), noteId:details.noteId||null, reason:details.reason||'', sellerId:currentUser?.uid||null, ...actorFields('created') });
 }
+function normalizeProductName(value){
+  return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+}
+function resolveCatalogProductForItem(item){
+  if(item?.catalogId){
+    const direct=catalog.find(p=>p.id===item.catalogId);
+    if(direct) return direct;
+  }
+  const wanted=normalizeProductName(item?.desc);
+  if(!wanted) return null;
+  return catalog.find(p=>normalizeProductName(p.name)===wanted) || null;
+}
+function soldQtyAlreadyApplied(noteId, productId){
+  return Math.abs(inventoryMovements
+    .filter(m=>m.noteId===noteId && m.productId===productId && m.type==='venta')
+    .reduce((sum,m)=>sum+(Number(m.quantity)||0),0));
+}
 function inventoryMovementExistsForNote(noteId){
   return inventoryMovements.some(m=>m.noteId===noteId && m.type==='venta');
 }
 function noteInventoryApplied(note){
-  return !!(note && (note.inventoryApplied===true || inventoryMovementExistsForNote(note.id)));
+  if(!note || !isDeliveredNote(note)) return false;
+  const trackable=(note.items||[]).map(item=>({item,product:resolveCatalogProductForItem(item)})).filter(x=>x.product && (Number(x.item.qty)||0)>0);
+  if(!trackable.length) return false;
+  return trackable.every(({item,product})=>soldQtyAlreadyApplied(note.id,product.id) >= (Number(item.qty)||0)-0.0001);
 }
 function applyInventorySale(items, noteId, date){
-  // Idempotente: nunca descuenta dos veces el mismo ticket.
-  if(noteId && inventoryMovementExistsForNote(noteId)) return {applied:false, alreadyApplied:true, missing:[]};
+  // Idempotente por producto y cantidad: completa únicamente lo que falte de cada ticket.
   const missing=[];
   let changed=false;
   (items||[]).forEach(item=>{
-    if(!item.catalogId){ missing.push(item.desc||'Producto'); return; }
-    const product = catalog.find(p=>p.id===item.catalogId);
+    const product=resolveCatalogProductForItem(item);
     if(!product){ missing.push(item.desc||'Producto'); return; }
-    const qty = Number(item.qty)||0;
+    if(!item.catalogId) item.catalogId=product.id;
+    const qty=Number(item.qty)||0;
     if(qty<=0) return;
-    product.stock = Math.max(0, productStock(product)-qty);
-    addInventoryMovement(product.id, 'venta', -qty, {noteId, date, reason:'Salida por venta'});
+    const already=soldQtyAlreadyApplied(noteId,product.id);
+    const pending=Math.max(0,qty-already);
+    if(pending<=0.0001) return;
+    product.stock=Math.max(0,productStock(product)-pending);
+    addInventoryMovement(product.id,'venta',-pending,{noteId,date,reason:'Salida por venta'});
     changed=true;
   });
   if(changed){ saveCatalog(); saveInventoryMovements(); }
-  return {applied:changed, alreadyApplied:false, missing};
+  return {applied:changed, alreadyApplied:!changed && missing.length===0, missing};
+}
+function paidNotesPendingInventory(){
+  const statusMap=computeEffectiveNoteStatuses();
+  return notes.filter(note=>{
+    if(note.saleType==='consignacion') return false;
+    if(!isDeliveredNote(note)) return false;
+    const info=statusMap.get(note.id);
+    if(!info || info.status!=='pagada') return false;
+    return !noteInventoryApplied(note);
+  }).sort((a,b)=>((b.date||'')+(b.createdAt||'')).localeCompare((a.date||'')+(a.createdAt||'')));
+}
+function reconcilePaidNotesInventory(){
+  if(!isAdmin()){ showToast('Solo el administrador puede reconciliar inventario'); return; }
+  const pending=paidNotesPendingInventory();
+  if(!pending.length){ showToast('No hay ventas cobradas pendientes de descontar'); return; }
+  let repaired=0;
+  const missing=[];
+  pending.forEach(note=>{
+    const result=applyInventorySale(note.items,note.id,note.date||todayISO());
+    if(result.applied || noteInventoryApplied(note)){
+      note.inventoryApplied=true;
+      repaired++;
+    }
+    if(result.missing?.length) missing.push(...result.missing.map(name=>`${noteFolio(note)} · ${name}`));
+  });
+  saveNotes(); renderApp();
+  if(missing.length){
+    showToast(`Se corrigieron ${repaired} venta(s). Revisa productos sin vínculo: ${[...new Set(missing)].slice(0,2).join(', ')}`);
+  }else{
+    showToast(`Inventario corregido: ${repaired} venta(s) cobradas aplicadas`);
+  }
+}
+function openPaidInventoryReconcile(){
+  const pending=paidNotesPendingInventory();
+  if(!pending.length){ showToast('No hay ventas cobradas pendientes de descontar'); return; }
+  const totalUnits=pending.reduce((sum,n)=>sum+(n.items||[]).reduce((s,it)=>s+(Number(it.qty)||0),0),0);
+  openModal('confirm',{
+    title:'Corregir inventario histórico',
+    body:`Se encontraron <strong>${pending.length}</strong> notas cobradas cuyo inventario está incompleto. Se revisarán <strong>${totalUnits}</strong> unidades y solo se descontará lo que todavía no tenga movimiento de salida. No se duplicarán descuentos ya registrados.`,
+    confirmLabel:'Aplicar corrección',
+    onConfirm:()=>{ closeModal(); reconcilePaidNotesInventory(); }
+  });
 }
 function reconcileInventoryForClient(clientId){
   const repaired=[];
@@ -1425,6 +1489,7 @@ function renderInventarioTab(){
   </div>
   <div class="btnrow" style="margin-bottom:12px;">
     <button class="btn btn-outline btn-sm" onclick="openModal('catalogManage',{editingId:null})">⚙️ Administrar productos</button>
+    ${isAdmin()?`<button class="btn btn-gold btn-sm" onclick="openPaidInventoryReconcile()">↻ Corregir ventas cobradas</button>`:''}
   </div>`;
   if(sorted.length===0) return summary + `<div class="empty"><span class="big">📦</span>Agrega productos al catálogo para administrar inventario.</div>`;
   return summary + sorted.map(product=>{
@@ -2276,7 +2341,7 @@ function modalConfirm(){
     <div style="font-size:14px;line-height:1.5;">${p.body}</div>
     <div class="btnrow">
       <button class="btn btn-outline btn-block" onclick="closeModal()">Cancelar</button>
-      <button class="btn btn-danger btn-block" onclick="runConfirmAction()">Sí, eliminar</button>
+      <button class="btn btn-danger btn-block" onclick="runConfirmAction()">${esc(p.confirmLabel||'Sí, eliminar')}</button>
     </div>
   `;
 }
