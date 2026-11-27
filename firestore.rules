@@ -34,7 +34,8 @@ service cloud.firestore {
         && request.resource.data.email == request.auth.token.email
         && (
           (initialAdmin() && request.resource.data.role == 'admin') ||
-          (!initialAdmin() && request.resource.data.role == 'vendedor')
+          // Las cuentas nuevas de vendedor nacen inactivas; el administrador las activa.
+          (!initialAdmin() && request.resource.data.role == 'vendedor' && request.resource.data.active == false)
         );
       allow update: if admin() || (
         activeUser() && request.auth.uid == userId
@@ -51,8 +52,10 @@ service cloud.firestore {
       allow update: if admin() || (
         ownSeller(resource.data.assignedTo)
         && request.resource.data.assignedTo == resource.data.assignedTo
+        && !('deletedAt' in request.resource.data)
       );
-      allow delete: if admin() || ownSeller(resource.data.assignedTo);
+      // Solo el administrador elimina o cancela registros.
+      allow delete: if admin();
     }
 
     match /notes/{noteId} {
@@ -61,8 +64,10 @@ service cloud.firestore {
       allow update: if admin() || (
         ownSeller(resource.data.sellerId)
         && request.resource.data.sellerId == resource.data.sellerId
+        && !('deletedAt' in request.resource.data)
       );
-      allow delete: if admin() || ownSeller(resource.data.sellerId);
+      // Solo el administrador elimina o cancela registros.
+      allow delete: if admin();
     }
 
     match /payments/{paymentId} {
@@ -71,8 +76,10 @@ service cloud.firestore {
       allow update: if admin() || (
         ownSeller(resource.data.sellerId)
         && request.resource.data.sellerId == resource.data.sellerId
+        && !('deletedAt' in request.resource.data)
       );
-      allow delete: if admin() || ownSeller(resource.data.sellerId);
+      // Solo el administrador elimina o cancela registros.
+      allow delete: if admin();
     }
 
     match /visits/{visitId} {
@@ -81,18 +88,43 @@ service cloud.firestore {
       allow update: if admin() || (
         ownSeller(resource.data.sellerId)
         && request.resource.data.sellerId == resource.data.sellerId
+        && !('deletedAt' in request.resource.data)
       );
-      allow delete: if admin() || ownSeller(resource.data.sellerId);
+      // Solo el administrador elimina o cancela registros.
+      allow delete: if admin();
+    }
+
+    function stockReturnBacked(productId) {
+      let movementPath = /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId);
+      let movement = get(movementPath).data;
+      return request.resource.data.lastMovementId is string
+        && request.resource.data.lastMovementId != resource.data.get('lastMovementId', '')
+        && exists(movementPath)
+        && movement.productId == productId
+        && movement.sellerId == request.auth.uid
+        && movement.quantity == request.resource.data.stock - resource.data.stock;
     }
 
     match /catalog/{productId} {
       allow read: if activeUser();
       allow create, delete: if admin();
+      // El vendedor solo cambia existencias: puede descontarlas (ventas) y solo puede
+      // regresarlas (devolución de consignación) si existe el movimiento de inventario
+      // suyo que respalda exactamente esa cantidad.
       allow update: if admin() || (
         activeUser()
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['stock','updatedAt','updatedBy','updatedByName','updatedByEmail'])
+          .hasOnly(['stock','lastMovementId','updatedAt','updatedBy','updatedByName','updatedByEmail'])
+        && (
+          request.resource.data.stock <= resource.data.stock
+          || stockReturnBacked(productId)
+        )
       );
+    }
+
+    // Costos de producto: solo el administrador los ve y los modifica.
+    match /productCosts/{productId} {
+      allow read, write: if admin();
     }
 
     match /inventoryMovements/{movementId} {

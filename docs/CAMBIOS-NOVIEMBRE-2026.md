@@ -1,0 +1,21 @@
+# SalsaMix: mejoras completas (noviembre 2026)
+
+## Pasos en Firebase después de publicar
+1. Firestore > Reglas: pega `firestore.rules` y pulsa Publicar.
+2. Authentication > Settings > User actions: desactiva "Enable create (sign-up)".
+3. Entra una vez como administrador para mover los costos fuera del catálogo.
+
+## Qué cambió
+- Solo el administrador cancela clientes, notas y pagos. Ya no se borran: quedan marcados como cancelados y su mercancía regresa al inventario.
+- El catálogo solo lo edita el administrador. Los productos se archivan en lugar de borrarse.
+- Los costos se guardan aparte (`productCosts`) y los vendedores ya no los ven.
+- El vendedor no puede cambiar el precio de catálogo. Su descuento extra máximo es 10% (`SELLER_MAX_EXTRA_DISCOUNT`).
+- Folios únicos por vendedor: `V-2026-AB12-00001`.
+- El pago al vender no puede superar el total. Un abono ya no mueve inventario.
+- Con inventario insuficiente, el vendedor elige: vender lo disponible y dejar el resto como pedido, o dejar todo como pedido.
+- Liquidación de consignación: se captura lo vendido y lo no vendido regresa al inventario.
+- Se evita guardar dos veces con doble toque.
+- Íconos y logos reducidos. Firebase y Leaflet quedan en caché para abrir sin internet. Leaflet se carga solo en el Mapa.
+- Corte de caja, WhatsApp, filtros por periodo, búsqueda por folio y repetir último pedido.
+- Límite de crédito, antigüedad de saldos y resultado de la visita.
+- Alertas, merma, gráfica de ventas por día, metas por vendedor y exportar CSV.

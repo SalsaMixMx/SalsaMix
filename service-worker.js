@@ -1,4 +1,13 @@
-const CACHE_NAME = 'salsamix-inventory-history-v3-20260821';
+const CACHE_NAME = 'salsamix-mejoras-20261127';
+// Librerías externas con versión fija (Firebase y Leaflet). Se guardan en caché para que
+// la app pueda abrir sin internet aunque el navegador haya borrado su propia caché.
+const RUNTIME_CACHE = 'salsamix-libs-v1';
+const CACHEABLE_HOSTS = ['www.gstatic.com', 'unpkg.com'];
+const FIREBASE_SDK = [
+  'https://www.gstatic.com/firebasejs/12.17.0/firebase-app.js',
+  'https://www.gstatic.com/firebasejs/12.17.0/firebase-firestore.js',
+  'https://www.gstatic.com/firebasejs/12.17.0/firebase-auth.js'
+];
 const APP_SHELL = [
   './',
   './index.html',
@@ -25,6 +34,12 @@ self.addEventListener('install', event => {
         console.warn('[SalsaMix SW] No se pudo precargar', url, error);
       }
     }));
+    const libs = await caches.open(RUNTIME_CACHE);
+    await Promise.allSettled(FIREBASE_SDK.map(async url => {
+      if (await libs.match(url)) return;
+      const response = await fetch(url, { mode: 'cors' });
+      if (response && response.ok) await libs.put(url, response.clone());
+    }));
   })());
 });
 
@@ -35,7 +50,7 @@ self.addEventListener('message', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)));
+    await Promise.all(keys.filter(key => key !== CACHE_NAME && key !== RUNTIME_CACHE).map(key => caches.delete(key)));
     await self.clients.claim();
   })());
 });
@@ -44,7 +59,20 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin) {
+    // Primero caché para Firebase SDK y Leaflet (URLs con versión, no cambian).
+    // Las conexiones de datos de Firestore (firestore.googleapis.com) no se tocan.
+    if (!CACHEABLE_HOSTS.includes(url.hostname)) return;
+    event.respondWith((async () => {
+      const cache = await caches.open(RUNTIME_CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response && (response.ok || response.type === 'opaque')) await cache.put(request, response.clone());
+      return response;
+    })());
+    return;
+  }
 
   if (request.mode === 'navigate') {
     event.respondWith((async () => {

@@ -17,7 +17,7 @@ Las notas con inventario insuficiente se guardan como pedidos pendientes. No gen
 
 
 ## Usuarios
-Consulta `CONFIGURAR-USUARIOS.md` para activar Firebase Authentication y las reglas de Firestore.
+Consulta `docs/historial/CONFIGURAR-USUARIOS.md` para activar Firebase Authentication y las reglas de Firestore.
 
 
 ## Multiusuario v1
@@ -100,3 +100,17 @@ Impresión rápida mediante un documento aislado, con diseño compacto para 58 m
 
 ## Corrección de inventario y cobros
 Los cobros ahora verifican y reparan de forma segura cualquier venta entregada cuyo movimiento de inventario no se hubiera aplicado, sin descontar dos veces el mismo ticket.
+
+
+## Proteger los datos (noviembre 2026)
+- Al guardar, la app envía solo los registros y campos que cambiaron en ese teléfono. Ya no reescribe la colección completa ni borra de la nube registros que el teléfono no conocía.
+- Las existencias se envían como incremento (+/-), así dos ventas simultáneas del mismo producto no se pisan.
+- La fecha "de hoy" usa la hora local del teléfono (antes usaba UTC y después de las 6 pm ponía la fecha de mañana).
+- Las visitas que quedaron abiertas de un día anterior se cierran solas, para que el vendedor no quede bloqueado.
+- Las cuentas nuevas de vendedor quedan inactivas hasta que el administrador las active en Clientes > Vendedores.
+- **Importante:** después de publicar, copia `firestore.rules` en Firebase Console > Firestore > Reglas y pulsa Publicar.
+- Respaldo de los archivos anteriores: carpeta `respaldo-antes-proteger-datos/`.
+
+
+## Mejoras de noviembre 2026
+Consulta `docs/CAMBIOS-NOVIEMBRE-2026.md` para ver qué cambió y los pasos que hay que hacer en Firebase.
