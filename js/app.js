@@ -2271,7 +2271,29 @@ function openNoteForm(clientId){
     notes: '',
     saleType: 'venta',
     extraDiscount: 0,
+    status: 'pagada',      // pagada | pendiente | pedido
+    payMethod: 'efectivo',
   });
+}
+const NOTE_STATUS_OPTIONS = {
+  pagada:   { icon:'✅', title:'Entregada y pagada', help:'Se entregó el producto y se cobró completo.' },
+  pendiente:{ icon:'🕒', title:'Entregada, pago pendiente', help:'Se entregó el producto; el saldo queda a cuenta del cliente.' },
+  pedido:   { icon:'📦', title:'Pedido por entregar', help:'Falta entregar. No descuenta inventario ni genera adeudo.' },
+};
+const CONSIGNMENT_STATUS_OPTIONS = {
+  pendiente:{ icon:'🤝', title:'Entregada en consignación', help:'Se dejó la mercancía; se cobra al liquidar lo vendido.' },
+  pedido:   { icon:'📦', title:'Pedido por entregar', help:'Falta entregar. No descuenta inventario.' },
+};
+function setNoteStatus(status){
+  syncNoteItemsFromDOM();
+  state.modal.payload.status=status;
+  if(status!=='pendiente') state.modal.payload.paid=0;
+  renderModal();
+}
+function setNotePayMethod(method){
+  syncNoteItemsFromDOM();
+  state.modal.payload.payMethod=method;
+  renderModal();
 }
 function onNoteClientChange(value){
   syncNoteItemsFromDOM();
@@ -2292,6 +2314,8 @@ function syncNoteItemsFromDOM(){
   p.clientId = (document.getElementById('n-client')||{value:p.clientId}).value;
   p.date = (document.getElementById('n-date')||{value:p.date}).value;
   p.extraDiscount = (document.getElementById('n-extra-discount')||{value:p.extraDiscount}).value;
+  if(!p.status) p.status='pagada';
+  if(!p.payMethod) p.payMethod='efectivo';
 }
 function addNoteItemRow(){ syncNoteItemsFromDOM(); state.modal.payload.items.push(blankItem()); renderModal(); }
 function removeNoteItemRow(i){ syncNoteItemsFromDOM(); state.modal.payload.items.splice(i,1); if(state.modal.payload.items.length===0) state.modal.payload.items.push(blankItem()); renderModal(); }
@@ -2373,20 +2397,48 @@ function modalNoteForm(){
     <div class="total-strip"><span>Subtotal</span><span class="mono" id="n-subtotal-value">${fmt(subtotal)}</span></div>
     <div class="total-strip"><span>Descuento (<span id="n-discount-pct">${totalPct}</span>%)</span><span class="mono" id="n-discount-value">-${fmt(discountAmount)}</span></div>
     <div class="total-strip" id="n-total-strip"><span>Total de la nota</span><span class="mono" style="font-size:17px;" id="n-total-value">${fmt(total)}</span></div>
-    <label>¿Pagó algo en este momento?</label>
-    <input type="number" id="n-paid" min="0" step="any" value="${(p.saleType||'venta')==='consignacion'?0:p.paid}" placeholder="0.00" ${(p.saleType||'venta')==='consignacion'?'disabled':''}>
-    ${(p.saleType||'venta')==='consignacion'?`<div class="hint">Las consignaciones no se cobran al registrarse.</div>`:''}
+    ${noteStatusSection(p, total)}
     <label>Notas (opcional)</label>
     <textarea id="n-notes" placeholder="Comentarios sobre la venta...">${esc(p.notes)}</textarea>
     <div class="btnrow">
-      <button class="btn btn-primary btn-block" onclick="submitNoteForm()">Guardar nota de venta</button>
+      <button class="btn btn-primary btn-block" onclick="submitNoteForm()">${noteSaveLabel(p)}</button>
     </div>
   `;
 }
+function noteSaveLabel(p){
+  const consignment=(p.saleType||'venta')==='consignacion';
+  if(p.status==='pedido') return '📦 Guardar pedido';
+  if(consignment) return '🤝 Guardar consignación';
+  if(p.status==='pagada') return '✅ Guardar nota pagada';
+  return '🕒 Guardar nota con saldo pendiente';
+}
+function noteStatusSection(p, total){
+  const consignment=(p.saleType||'venta')==='consignacion';
+  const options=consignment?CONSIGNMENT_STATUS_OPTIONS:NOTE_STATUS_OPTIONS;
+  if(!options[p.status]) p.status = consignment ? 'pendiente' : 'pagada';
+  const cards=Object.entries(options).map(([key,o])=>`
+    <button type="button" class="status-option ${p.status===key?'on':''}" onclick="setNoteStatus('${key}')">
+      <span class="status-icon">${o.icon}</span>
+      <span class="status-text"><strong>${o.title}</strong><small>${o.help}</small></span>
+      <span class="status-radio"></span>
+    </button>`).join('');
+  const showMethod=!consignment && (p.status==='pagada' || p.status==='pendiente');
+  const methodChips=showMethod?`<label>${p.status==='pagada'?'¿Cómo pagó?':'Método del anticipo (si dejó algo)'}</label>
+    <div class="chiprow">${Object.entries({efectivo:'💵 Efectivo',transferencia:'🏦 Transferencia',tarjeta:'💳 Tarjeta'}).map(([k,v])=>`<div class="chip ${p.payMethod===k?'on':''}" onclick="setNotePayMethod('${k}')">${v}</div>`).join('')}</div>`:'';
+  const partial=!consignment && p.status==='pendiente'?`<label>Anticipo recibido (opcional)</label>
+    <input type="number" id="n-paid" min="0" step="any" value="${esc(p.paid||'')}" placeholder="0.00">
+    <div class="hint">Lo que no pague queda como saldo del cliente.</div>`:'';
+  const paidNote=!consignment && p.status==='pagada'?`<div class="hint">Se registrará como pagado el total de la nota.</div>`:'';
+  return `<label>¿Cómo queda esta nota? *</label>
+    <div class="status-options">${cards}</div>
+    ${partial}${methodChips}${paidNote}`;
+}
 function onSaleTypeChange(value){
   syncNoteItemsFromDOM();
+  const wasConsignment=state.modal.payload.saleType==='consignacion';
   state.modal.payload.saleType=value;
-  if(value==='consignacion') state.modal.payload.paid=0;
+  if(value==='consignacion'){ state.modal.payload.paid=0; if(state.modal.payload.status==='pagada') state.modal.payload.status='pendiente'; }
+  else if(wasConsignment && state.modal.payload.status==='pendiente') state.modal.payload.status='pagada';
   renderModal();
 }
 function livePreviewTotal(){
@@ -2447,12 +2499,17 @@ function submitNoteForm(){
     date: p.date || todayISO(),
     items,
     saleType: p.saleType==='consignacion' ? 'consignacion' : 'venta',
-    paid: Math.max(0, Number(p.paid)||0),
+    status: p.status || 'pagada',
+    paidMethod: p.payMethod || 'efectivo',
+    paid: (p.status==='pendiente') ? Math.max(0, Number(p.paid)||0) : 0,
     notes: (p.notes||'').trim(),
     clientDiscountPct: client ? Number(client.discount)||0 : 0,
     extraDiscountPct: Math.min(maxExtra, Math.max(0, rawExtra)),
   };
   const total = noteTotalFor(draft.items, draft.clientDiscountPct, draft.extraDiscountPct);
+  if(draft.saleType==='consignacion') draft.paid = 0;
+  else if(draft.status==='pagada') draft.paid = total;
+  if(draft.status==='pedido'){ runOnce(()=>saveNoteDraft(draft, 'order')); return; }
   if(draft.saleType==='venta' && draft.paid>total+0.004){
     showToast(`El pago (${fmt(draft.paid)}) no puede ser mayor al total (${fmt(total)})`);
     return;
@@ -2494,11 +2551,14 @@ function finishStockChoice(mode){
   state.pendingNoteDraft = null;
   runOnce(()=>saveNoteDraft(pending.draft, mode));
 }
-function saveNoteDraft(draft, mode){
+function saveNoteDraft(draftIn, mode){
+  const {status, ...draftBase} = draftIn;
+  const draft = {...draftBase, status};
+  if(draftBase.saleType==='consignacion' || !(Number(draftBase.paid)>0 || status==='pagada')) delete draftBase.paidMethod;
   const client = getClient(draft.clientId);
   let delivered = null, order = null;
   if(mode==='order'){
-    order = addNote({ ...draft, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false, consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
+    order = addNote({ ...draftBase, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false, consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
   }else{
     let deliverItems = draft.items, orderItems = [];
     if(mode==='split'){
@@ -2515,14 +2575,14 @@ function saveNoteDraft(draft, mode){
     }
     if(deliverItems.length){
       const total = noteTotalFor(deliverItems, draft.clientDiscountPct, draft.extraDiscountPct);
-      delivered = addNote({ ...draft, items:deliverItems,
-        paid: draft.saleType==='consignacion' ? 0 : Math.min(draft.paid, total),
+      delivered = addNote({ ...draftBase, items:deliverItems,
+        paid: draft.saleType==='consignacion' ? 0 : (draft.status==='pagada' ? total : Math.min(draft.paid, total)),
         fulfillmentStatus:'entregada', inventoryApplied:true,
         consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
       applyInventorySale(deliverItems, delivered.id, delivered.date);
     }
     if(orderItems.length){
-      order = addNote({ ...draft, items:orderItems, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false,
+      order = addNote({ ...draftBase, items:orderItems, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false,
         notes: [draft.notes, delivered?`Resto de la nota ${noteFolio(delivered)}`:''].filter(Boolean).join(' · '),
         consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
     }
@@ -2532,15 +2592,16 @@ function saveNoteDraft(draft, mode){
   const overLimit = draft.saleType==='venta' && limit>0 && balanceFor(draft.clientId)>limit+0.004;
   let msg;
   if(delivered && order) msg = `Venta ${noteFolio(delivered)} guardada y pedido ${noteFolio(order)} por lo que faltó`;
-  else if(order) msg = draft.saleType==='consignacion' ? 'Pedido en consignación guardado; falta inventario' : 'Pedido guardado sin cobrar; falta inventario';
+  else if(order) msg = draft.status==='pedido' ? `Pedido ${noteFolio(order)} guardado; se cobra al entregarlo` : (draft.saleType==='consignacion' ? 'Pedido en consignación guardado; falta inventario' : 'Pedido guardado sin cobrar; falta inventario');
   else if(draft.saleType==='consignacion') msg = 'Consignación guardada sin generar adeudo';
-  else msg = 'Nota de venta guardada';
+  else if(delivered && delivered.paid>=delivered.total-0.004) msg = `Nota ${noteFolio(delivered)} guardada como pagada`;
+  else msg = `Nota ${noteFolio(delivered)} guardada con saldo pendiente`;
   if(overLimit) msg += ` · Atención: el cliente rebasó su límite de crédito (${fmt(limit)})`;
   showToast(msg);
 }
 
 /* --- Nota detail modal --- */
-function openNoteDetail(id){ openModal('noteDetail', {id}); }
+function openNoteDetail(id){ openModal('noteDetail', {id}); setTimeout(()=>prepareNoteTicketImage(id), 50); }
 function modalNoteDetail(){
   const n = notes.find(x=>x.id===state.modal.payload.id);
   if(!n){ return `<div class="empty">Esta nota ya no existe.</div>`; }
@@ -2561,7 +2622,7 @@ function modalNoteDetail(){
   ` : '';
   const isOrder = n.fulfillmentStatus==='pedido';
   const isConsignment = isConsignmentNote(n);
-  const statusLabel = isOrder ? (isConsignment?'Pedido en consignación pendiente de surtir':'Pedido pendiente de surtir') : (isConsignment ? 'Consignación activa' : (info.status==='pagada' ? 'Pagada' : info.status==='parcial' ? 'Parcial' : 'Pendiente'));
+  const statusLabel = isOrder ? (isConsignment?'Pedido en consignación por entregar':'📦 Pedido por entregar') : (isConsignment ? 'Consignación activa' : (info.status==='pagada' ? '✅ Entregada y pagada' : info.status==='parcial' ? '🕒 Entregada, pago parcial' : '🕒 Entregada, pago pendiente'));
   const statusColor = (isOrder || isConsignment) ? 'var(--gold-dark)' : (info.status==='pagada' ? 'var(--green)' : info.status==='pendiente' ? 'var(--red)' : 'var(--blue)');
   return `
     <div class="modal-title"><span>${isConsignment?'Consignación':'Nota de venta'}</span><button onclick="closeModal()">✕</button></div>
@@ -2571,7 +2632,7 @@ function modalNoteDetail(){
     <div style="margin-top:10px;">${itemsHTML}</div>
     ${discountLine}
     <div class="total-strip"><span>Total</span><span class="mono">${fmt(n.total)}</span></div>
-    <div class="total-strip"><span>${isConsignment?'Cobrado':'Pagado en la venta'}</span><span class="mono">${fmt(n.paid||0)}</span></div>
+    <div class="total-strip"><span>${isConsignment?'Cobrado':'Pagado en la venta'}</span><span class="mono">${fmt(n.paid||0)}${(Number(n.paid)||0)>0&&PAY_METHOD_LABELS[n.paidMethod]?` · ${PAY_METHOD_LABELS[n.paidMethod]}`:''}</span></div>
     ${isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">Este registro es un pedido. No genera adeudo ni permite cobro hasta que haya inventario y se marque como surtido.</div>`:''}
     ${isConsignment&&!isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">La mercancía está en consignación. No genera adeudo hasta convertirla en venta.</div>`:''}
     ${info.allocated>0.004?`<div class="total-strip"><span>Abonos posteriores aplicados</span><span class="mono">${fmt(info.allocated)}</span></div>`:''}
@@ -2581,18 +2642,16 @@ function modalNoteDetail(){
     <div class="btnrow">
       ${isOrder?`<button class="btn btn-gold btn-block" onclick="fulfillOrder('${n.id}')">Surtir pedido</button>`:''}
       ${isConsignment&&!isOrder?`<button class="btn btn-primary btn-block" onclick="openConsignmentSettle('${n.id}')">Liquidar consignación (vendido / devuelto)</button>`:''}
-      ${c?.phone?`<button class="btn btn-outline btn-block" onclick="sendNoteWhatsApp('${n.id}')">💬 Enviar por WhatsApp</button>`:''}
+      <button class="btn btn-primary btn-block" onclick="shareNoteTicket('${n.id}')">📲 Enviar ticket por WhatsApp</button>
+      ${c?.phone?`<button class="btn btn-outline btn-block" onclick="sendNoteWhatsApp('${n.id}')">💬 Enviar solo texto</button>`:''}
       <button class="btn btn-outline btn-block" onclick="printNoteTicket('${n.id}','58')">🖨 Ticket 58 mm</button>
       <button class="btn btn-outline btn-block" onclick="printNoteTicket('${n.id}','80')">🖨 Ticket 80 mm / PDF</button>
       ${isAdmin()?`<button class="btn btn-danger btn-block" onclick="confirmDeleteNote('${n.id}')">Cancelar nota</button>`:''}
     </div>
   `;
 }
-function printNoteTicket(id,width='80'){
-  const note=notes.find(n=>n.id===id);
-  if(!note){ showToast('No se encontró la nota'); return; }
-
-  const ticketLogoData = new URL('assets/img/logo-ticket.png', window.location.href).href;
+const PAY_METHOD_LABELS = { efectivo:'Efectivo', transferencia:'Transferencia', tarjeta:'Tarjeta' };
+function noteTicketInfo(note){
   const client=getClient(note.clientId);
   const info=computeEffectiveNoteStatuses().get(note.id) || {
     saldo:Math.max(0,(Number(note.total)||0)-(Number(note.paid)||0)),
@@ -2604,9 +2663,235 @@ function printNoteTicket(id,width='80'){
     ? (isConsignment?'PEDIDO EN CONSIGNACIÓN':'PEDIDO')
     : (isConsignment?'CONSIGNACIÓN':'NOTA DE VENTA');
   const statusText=isOrder
-    ? 'PENDIENTE DE SURTIR'
-    : (isConsignment?'MERCANCÍA EN CONSIGNACIÓN':(info.saldo>0.004?`SALDO PENDIENTE ${fmt(info.saldo)}`:'PAGADA'));
+    ? 'PEDIDO · PENDIENTE DE ENTREGAR'
+    : (isConsignment?'MERCANCÍA EN CONSIGNACIÓN':(info.saldo>0.004?`ENTREGADA · SALDO PENDIENTE ${fmt(info.saldo)}`:'ENTREGADA Y PAGADA'));
+  const statusKind=isOrder?'pedido':(isConsignment?'consignacion':(info.saldo>0.004?'pendiente':'pagada'));
   const seller=note.createdByName || sellerName(note.sellerId) || currentProfile?.name || currentUser?.email || 'Sin especificar';
+  const methodLabel=(Number(note.paid)||0)>0 ? (PAY_METHOD_LABELS[note.paidMethod]||'') : '';
+  return {client, info, isOrder, isConsignment, operationTitle, statusText, statusKind, seller, methodLabel};
+}
+
+/* --- Ticket como imagen (para mandarlo por WhatsApp) --- */
+const ticketImageCache = new Map();
+let ticketLogoPromise = null;
+function loadTicketLogo(){
+  if(!ticketLogoPromise){
+    ticketLogoPromise = new Promise(resolve=>{
+      const img = new Image();
+      img.onload = ()=>resolve(img);
+      img.onerror = ()=>resolve(null);
+      img.src = new URL('assets/img/logo-ticket.png', window.location.href).href;
+      setTimeout(()=>resolve(null), 4000);
+    });
+  }
+  return ticketLogoPromise;
+}
+function ticketCacheKey(note){
+  const info = computeEffectiveNoteStatuses().get(note.id);
+  return JSON.stringify([note.id, note.total, note.paid, note.paidMethod, note.fulfillmentStatus, note.notes, info?.saldo, (note.items||[]).length]);
+}
+function drawNoteTicket(note, logo){
+  const t = noteTicketInfo(note);
+  const W = 400, PAD = 22, SCALE = 3, MAXH = 6000;
+  const canvas = document.createElement('canvas');
+  canvas.width = W*SCALE; canvas.height = MAXH*SCALE;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(SCALE, SCALE);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,W,MAXH);
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'alphabetic';
+  const FONT = 'Arial, Helvetica, sans-serif';
+  const font = (size, weight='400') => { ctx.font = `${weight} ${size}px ${FONT}`; };
+  const wrap = (text, maxW) => {
+    const out = [];
+    String(text||'').split(/\n/).forEach(par=>{
+      let line = '';
+      par.split(/\s+/).filter(Boolean).forEach(word=>{
+        const test = line ? line+' '+word : word;
+        if(ctx.measureText(test).width<=maxW || !line){ line = test; }
+        else { out.push(line); line = word; }
+        while(ctx.measureText(line).width>maxW && line.length>1){
+          let k = line.length-1; while(k>1 && ctx.measureText(line.slice(0,k)).width>maxW) k--;
+          out.push(line.slice(0,k)); line = line.slice(k);
+        }
+      });
+      out.push(line);
+    });
+    return out;
+  };
+  let y = PAD;
+  const center = (text, size, weight, gap=4, spacing=0) => {
+    font(size, weight);
+    wrap(text, W-PAD*2).forEach(line=>{
+      y += size;
+      if(spacing && 'letterSpacing' in ctx){ ctx.letterSpacing = spacing+'px'; }
+      ctx.textAlign = 'center'; ctx.fillText(line, W/2, y);
+      if('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+      y += gap;
+    });
+  };
+  const rule = (style='dashed', width=1, gapTop=9, gapBottom=9) => {
+    y += gapTop;
+    ctx.save(); ctx.strokeStyle = '#000'; ctx.lineWidth = width;
+    ctx.setLineDash(style==='dashed'?[5,4]:style==='dotted'?[1.5,2.5]:[]);
+    ctx.beginPath(); ctx.moveTo(PAD, y); ctx.lineTo(W-PAD, y); ctx.stroke(); ctx.restore();
+    y += gapBottom;
+  };
+  const row = (left, right, size=14, weight='400', rightWeight='700') => {
+    font(size, weight); ctx.textAlign='left'; y += size; ctx.fillText(left, PAD, y);
+    font(size, rightWeight); ctx.textAlign='right'; ctx.fillText(right, W-PAD, y); y += 6;
+  };
+  const info = (label, value) => {
+    font(14,'700'); ctx.textAlign='left';
+    const lw = ctx.measureText(label).width + 8;
+    font(14,'400');
+    const lines = wrap(value, W-PAD*2-lw);
+    lines.forEach((line, i)=>{
+      y += 14;
+      if(i===0){ font(14,'700'); ctx.fillText(label, PAD, y); font(14,'400'); }
+      ctx.fillText(line, PAD+lw, y); y += 4;
+    });
+    y += 2;
+  };
+
+  // Encabezado
+  if(logo && logo.naturalWidth){
+    const lw = 250, lh = lw*logo.naturalHeight/logo.naturalWidth;
+    ctx.drawImage(logo, (W-lw)/2, y, lw, lh); y += lh + 8;
+  }else{
+    center('SalsaMix', 30, '900', 6);
+  }
+  center(t.operationTitle, 21, '900', 4, 2);
+  center(noteFolio(note), 16, '800', 2);
+  center(formatTicketDate(note), 13, '400', 0);
+  rule();
+  info('Cliente:', t.client?.name || 'Cliente eliminado');
+  if(t.client?.ownerName) info('Encargado:', t.client.ownerName);
+  info('Vendedor:', t.seller);
+  rule('dashed',1,5,9);
+
+  // Productos
+  const QTY_W = 34, AMT_W = 92, DESC_X = PAD+QTY_W+4, DESC_W = W-PAD*2-QTY_W-AMT_W-8;
+  font(11,'700'); y += 11;
+  ctx.textAlign='left'; ctx.fillText('CANT.', PAD, y); ctx.fillText('PRODUCTO', DESC_X, y);
+  ctx.textAlign='right'; ctx.fillText('IMPORTE', W-PAD, y);
+  rule('solid',1,5,2);
+  (note.items||[]).forEach((item, idx, arr)=>{
+    const qty = Number(item.qty)||0, price = Number(item.price)||0;
+    const top = y + 6;
+    font(14,'800'); ctx.textAlign='center'; ctx.fillText(String(qty), PAD+QTY_W/2, top+14);
+    font(14,'800'); ctx.textAlign='right'; ctx.fillText(fmt(qty*price), W-PAD, top+14);
+    font(14,'400'); ctx.textAlign='left';
+    let yy = top;
+    wrap(item.desc||'Producto', DESC_W).forEach(line=>{ yy += 14; ctx.fillText(line, DESC_X, yy); yy += 3; });
+    font(11.5,'400'); ctx.fillStyle='#333'; yy += 11.5; ctx.fillText(`${fmt(price)} c/u`, DESC_X, yy); ctx.fillStyle='#000';
+    y = yy;
+    if(idx<arr.length-1) rule('dotted',1,7,0); else y += 4;
+  });
+  rule('dashed',1,6,8);
+
+  // Totales
+  row('Subtotal', fmt(note.subtotal!=null?note.subtotal:note.total));
+  if((Number(note.discountAmount)||0)>0) row('Descuento', '-'+fmt(note.discountAmount));
+  rule('solid',2,4,4);
+  row('TOTAL', fmt(note.total), 22, '900', '900');
+  row('Pago inicial', fmt(note.paid||0));
+  if(t.methodLabel) row('Forma de pago', t.methodLabel);
+  if(!t.isConsignment && !t.isOrder) row('Saldo', fmt(t.info.saldo||0));
+
+  // Estado
+  y += 10;
+  const tint = { pagada:'#E3F2E7', pendiente:'#FBE6E1', pedido:'#FCEFD6', consignacion:'#FCEFD6' }[t.statusKind] || '#fff';
+  font(15,'900');
+  const statusLines = wrap(t.statusText, W-PAD*2-20);
+  const boxH = statusLines.length*19 + 16;
+  ctx.fillStyle = tint; ctx.fillRect(PAD, y, W-PAD*2, boxH);
+  ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.setLineDash([]); ctx.strokeRect(PAD+1, y+1, W-PAD*2-2, boxH-2);
+  ctx.fillStyle='#000'; ctx.textAlign='center';
+  statusLines.forEach((line,i)=>ctx.fillText(line, W/2, y+8+15+i*19));
+  y += boxH + 4;
+  if(t.isConsignment && !t.isOrder){ center('Mercancía entregada en consignación.', 12, '400', 2); center('No genera adeudo hasta convertirse en venta.', 12, '400', 2); }
+  if(t.isOrder){ center('Pedido por entregar.', 12, '400', 2); center('Se cobra al momento de la entrega.', 12, '400', 2); }
+  if(note.notes){
+    rule();
+    font(14,'700'); ctx.textAlign='left'; y += 14; ctx.fillText('Observaciones:', PAD, y); y += 4;
+    font(13,'400'); wrap(note.notes, W-PAD*2).forEach(line=>{ y += 13; ctx.fillText(line, PAD, y); y += 4; });
+  }
+  rule();
+  center('Gracias por su preferencia', 14, '700', 2);
+  center('SalsaMix', 13, '400', 0);
+  y += PAD;
+
+  const out = document.createElement('canvas');
+  out.width = W*SCALE; out.height = Math.ceil(y*SCALE);
+  out.getContext('2d').drawImage(canvas, 0, 0);
+  return out;
+}
+function canvasToBlob(canvas){
+  return new Promise((resolve, reject)=>{
+    try{ canvas.toBlob(b=>b?resolve(b):reject(new Error('No se pudo crear la imagen')), 'image/png'); }
+    catch(err){ reject(err); }
+  });
+}
+async function noteTicketFile(note){
+  const key = ticketCacheKey(note);
+  const cached = ticketImageCache.get(note.id);
+  if(cached && cached.key===key) return cached.file;
+  const logo = await loadTicketLogo();
+  let blob;
+  try{ blob = await canvasToBlob(drawNoteTicket(note, logo)); }
+  catch(err){ blob = await canvasToBlob(drawNoteTicket(note, null)); }
+  const name = `Ticket-${String(noteFolio(note)).replace(/[^\w-]+/g,'_')}.png`;
+  const file = new File([blob], name, { type:'image/png' });
+  ticketImageCache.set(note.id, { key, file });
+  return file;
+}
+function prepareNoteTicketImage(id){
+  const note = notes.find(n=>n.id===id);
+  if(note) noteTicketFile(note).catch(()=>{});
+}
+function noteShareText(note){
+  const t = noteTicketInfo(note);
+  return `SalsaMix · ${t.operationTitle==='NOTA DE VENTA'?'Nota de venta':t.operationTitle.charAt(0)+t.operationTitle.slice(1).toLowerCase()} ${noteFolio(note)} · Total ${fmt(note.total)}`;
+}
+async function shareNoteTicket(id){
+  const note = notes.find(n=>n.id===id);
+  if(!note){ showToast('No se encontró la nota'); return; }
+  let file;
+  try{ file = await noteTicketFile(note); }
+  catch(err){ console.error(err); showToast('No se pudo crear la imagen del ticket. Se enviará como texto.'); sendNoteWhatsApp(id); return; }
+  const text = noteShareText(note);
+  if(navigator.canShare && navigator.share && navigator.canShare({ files:[file] })){
+    try{
+      await navigator.share({ files:[file], title:noteFolio(note), text });
+      return;
+    }catch(err){
+      if(err && err.name==='AbortError') return;
+      if(err && err.name==='NotAllowedError'){ showToast('La imagen ya está lista. Toca el botón otra vez.'); return; }
+      console.warn('share failed', err);
+    }
+  }
+  // Computadora o navegador sin compartir archivos: copiar + descargar y abrir el chat.
+  let copied = false;
+  try{
+    if(navigator.clipboard && window.ClipboardItem){
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+      copied = true;
+    }
+  }catch(err){ copied = false; }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a'); a.href = url; a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 30000);
+  const client = getClient(note.clientId);
+  if(client?.phone && whatsappNumber(client.phone).length>=10) openWhatsApp(client.phone, text);
+  showToast(copied ? 'Ticket copiado y descargado: en el chat de WhatsApp pégalo (Ctrl+V / Cmd+V).' : 'Ticket descargado: adjúntalo en el chat de WhatsApp.');
+}
+function printNoteTicket(id,width='80'){
+  const note=notes.find(n=>n.id===id);
+  if(!note){ showToast('No se encontró la nota'); return; }
+
+  const ticketLogoData = new URL('assets/img/logo-ticket.png', window.location.href).href;
+  const {client, info, isOrder, isConsignment, operationTitle, statusText, seller, methodLabel} = noteTicketInfo(note);
   const items=(note.items||[]).map(item=>{
     const qty=Number(item.qty)||0;
     const price=Number(item.price)||0;
@@ -2679,11 +2964,12 @@ function printNoteTicket(id,width='80'){
     ${(Number(note.discountAmount)||0)>0?`<tr><td>Descuento</td><td>-${fmt(note.discountAmount)}</td></tr>`:''}
     <tr class="grand"><td>TOTAL</td><td>${fmt(note.total)}</td></tr>
     <tr><td>Pago inicial</td><td>${fmt(note.paid||0)}</td></tr>
+    ${methodLabel?`<tr><td>Forma de pago</td><td>${esc(methodLabel)}</td></tr>`:''}
     ${!isConsignment&&!isOrder?`<tr><td>Saldo</td><td>${fmt(info.saldo||0)}</td></tr>`:''}
   </tbody></table>
   <div class="status">${esc(statusText)}</div>
   ${isConsignment?`<div class="notice">Mercancía entregada en consignación.<br>No genera adeudo hasta convertirse en venta.</div>`:''}
-  ${isOrder?`<div class="notice">Documento pendiente de surtir.</div>`:''}
+  ${isOrder?`<div class="notice">Pedido por entregar.<br>Se cobra al momento de la entrega.</div>`:''}
   ${note.notes?`<div class="rule"></div><div class="label">Observaciones:</div><div class="notes">${esc(note.notes)}</div>`:''}
   <div class="rule"></div>
   <div class="footer"><strong>Gracias por su preferencia</strong>SalsaMix</div>
@@ -2809,13 +3095,15 @@ function cashCutData(date, sellerId){
   const byMethod = { efectivo:0, transferencia:0, tarjeta:0 };
   dayPayments.forEach(p=>{ const k=byMethod[p.method]!==undefined?p.method:'efectivo'; byMethod[k]+=Number(p.amount)||0; });
   const paidAtSale = sales.reduce((s,n)=>s+(Number(n.paid)||0),0);
+  const saleByMethod = { efectivo:0, transferencia:0, tarjeta:0 };
+  sales.forEach(n=>{ const k=saleByMethod[n.paidMethod]!==undefined?n.paidMethod:'efectivo'; saleByMethod[k]+=Number(n.paid)||0; });
   const salesTotal = sales.reduce((s,n)=>s+(Number(n.total)||0),0);
   return {
-    salesCount:sales.length, salesTotal, paidAtSale, byMethod,
+    salesCount:sales.length, salesTotal, paidAtSale, saleByMethod, byMethod,
     credit: Math.max(0, salesTotal-paidAtSale),
     consignments:consignments.length, consignmentTotal:consignments.reduce((s,n)=>s+(Number(n.total)||0),0),
     orders:orders.length,
-    cashToDeliver: paidAtSale + byMethod.efectivo,
+    cashToDeliver: saleByMethod.efectivo + byMethod.efectivo,
     totalCollected: paidAtSale + byMethod.efectivo + byMethod.transferencia + byMethod.tarjeta,
   };
 }
@@ -2838,12 +3126,13 @@ function modalCashCut(){
     ${d.orders?line('Pedidos pendientes de surtir', d.orders):''}
     <div class="section-title">Cobrado</div>
     ${line('Pagado al momento de vender', fmt(d.paidAtSale))}
+    ${d.saleByMethod.transferencia||d.saleByMethod.tarjeta?`<div class="hint" style="margin:-2px 0 6px;">Efectivo ${fmt(d.saleByMethod.efectivo)} · Transferencia ${fmt(d.saleByMethod.transferencia)} · Tarjeta ${fmt(d.saleByMethod.tarjeta)}</div>`:''}
     ${line('Abonos en efectivo', fmt(d.byMethod.efectivo))}
     ${line('Abonos por transferencia', fmt(d.byMethod.transferencia))}
     ${line('Abonos con tarjeta', fmt(d.byMethod.tarjeta))}
     ${line('Total cobrado', fmt(d.totalCollected), true)}
     ${line('Efectivo a entregar', fmt(d.cashToDeliver), true)}
-    <div class="hint">"Pagado al momento de vender" se cuenta como efectivo.</div>
+    <div class="hint">Lo pagado al vender cuenta como efectivo, salvo que la nota diga transferencia o tarjeta.</div>
     <div class="btnrow"><button class="btn btn-outline btn-block" onclick="shareCashCut()">💬 Compartir por WhatsApp</button></div>`;
 }
 function shareCashCut(){
@@ -2851,7 +3140,7 @@ function shareCashCut(){
   const who = p.sellerId==='todos' ? 'Todos los vendedores' : (sellerById(p.sellerId)?.name || currentProfile?.name || 'Vendedor');
   const text=[`*Corte de caja SalsaMix* · ${fmtDate(p.date)}`, who, '',
     `Notas: ${d.salesCount} · Vendido: ${fmt(d.salesTotal)}`, `A crédito: ${fmt(d.credit)}`,
-    `Pagado al vender: ${fmt(d.paidAtSale)}`, `Efectivo: ${fmt(d.byMethod.efectivo)}`,
+    `Pagado al vender: ${fmt(d.paidAtSale)}`, `Abonos en efectivo: ${fmt(d.byMethod.efectivo)}`,
     `Transferencia: ${fmt(d.byMethod.transferencia)}`, `Tarjeta: ${fmt(d.byMethod.tarjeta)}`, '',
     `*Total cobrado: ${fmt(d.totalCollected)}*`, `*Efectivo a entregar: ${fmt(d.cashToDeliver)}*`].join('\n');
   window.open(`https://wa.me/?text=${encodeURIComponent(text)}`,'_blank','noopener');
