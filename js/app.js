@@ -577,7 +577,10 @@ function balanceFor(id){
   const collectableNotes = (m.notesByClient.get(id)||[]).filter(isCollectableNote);
   const totalVentas = collectableNotes.reduce((s,n)=>s+(Number(n.total)||0),0);
   const totalPagadoVenta = collectableNotes.reduce((s,n)=>s+(Number(n.paid)||0),0);
-  const totalAbonos = (m.paymentsByClient.get(id)||[]).reduce((s,p)=>s+(Number(p.amount)||0),0);
+  // Los anticipos de pedidos por entregar quedan apartados para ese pedido.
+  const statusMap = computeEffectiveNoteStatuses();
+  const reservedForOrders = (m.notesByClient.get(id)||[]).filter(n=>!isDeliveredNote(n)).reduce((s,n)=>s+(statusMap.get(n.id)?.allocated||0),0);
+  const totalAbonos = (m.paymentsByClient.get(id)||[]).reduce((s,p)=>s+(Number(p.amount)||0),0) - reservedForOrders;
   const balance = Math.round((totalVentas - totalPagadoVenta - totalAbonos)*100)/100;
   m.balances.set(id, balance);
   return balance;
@@ -746,8 +749,10 @@ function computeEffectiveNoteStatuses(){
   const map = new Map();
   const r2 = v => Math.round(v*100)/100;
   m.notesByClient.forEach((list, cid)=>{
+    // Los pedidos por entregar aceptan anticipos (abonos directos), pero no entran al reparto general.
+    const orderNotes = list.filter(n=>!isDeliveredNote(n) && !isConsignmentNote(n));
     const clientNotes = list.filter(isCollectableNote).sort((a,b)=> (a.date||'').localeCompare(b.date||'') || a.id.localeCompare(b.id));
-    const state = new Map(clientNotes.map(n=>[n.id, { remaining: r2((Number(n.total)||0) - (Number(n.paid)||0)), allocated:0, abonos:[] }]));
+    const state = new Map([...clientNotes, ...orderNotes].map(n=>[n.id, { remaining: r2((Number(n.total)||0) - (Number(n.paid)||0)), allocated:0, abonos:[] }]));
     const clientPayments = (m.paymentsByClient.get(cid)||[]).slice().sort((a,b)=> (a.date||'').localeCompare(b.date||'') || String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
     const apply = (st, p, amount, direct) => {
       st.remaining = r2(st.remaining-amount);
@@ -775,7 +780,7 @@ function computeEffectiveNoteStatuses(){
         g.left = r2(g.left-a);
       }
     });
-    clientNotes.forEach(n=>{
+    [...clientNotes, ...orderNotes].forEach(n=>{
       const st = state.get(n.id);
       const basePaid = Number(n.paid)||0;
       const remaining = st.remaining;
@@ -783,7 +788,7 @@ function computeEffectiveNoteStatuses(){
       let status = 'pendiente';
       if(remaining<=0.004) status = 'pagada';
       else if(totalPaid>0.004) status = 'parcial';
-      map.set(n.id, { allocated: Math.max(0,st.allocated), totalPaid, saldo: Math.max(0,remaining), status, date:n.date, abonos: st.abonos });
+      map.set(n.id, { allocated: Math.max(0,st.allocated), totalPaid, saldo: Math.max(0,remaining), status, date:n.date, abonos: st.abonos, isOrder: !isDeliveredNote(n) });
     });
   });
   m.statusMap = map;
@@ -2657,7 +2662,7 @@ function modalNoteDetail(){
     ${discountLine}
     <div class="total-strip"><span>Total</span><span class="mono">${fmt(n.total)}</span></div>
     <div class="total-strip"><span>${isConsignment?'Cobrado':'Pagado en la venta'}</span><span class="mono">${fmt(n.paid||0)}${(Number(n.paid)||0)>0&&PAY_METHOD_LABELS[n.paidMethod]?` · ${PAY_METHOD_LABELS[n.paidMethod]}`:''}</span></div>
-    ${isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">Este registro es un pedido. No genera adeudo ni permite cobro hasta que haya inventario y se marque como surtido.</div>`:''}
+    ${isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">Este registro es un pedido. No genera adeudo hasta que haya inventario y se marque como surtido, pero puedes registrar anticipos.</div>`:''}
     ${isConsignment&&!isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">La mercancía está en consignación. No genera adeudo hasta convertirla en venta.</div>`:''}
     ${noteAbonosDetailHTML(info)}
     <div class="total-strip"><span>Estado</span><span class="mono" style="color:${statusColor};">${statusLabel}</span></div>
@@ -2677,7 +2682,7 @@ function modalNoteDetail(){
 }
 const PAY_METHOD_LABELS = { efectivo:'Efectivo', transferencia:'Transferencia', tarjeta:'Tarjeta' };
 function canAddNoteAbono(note, info){
-  return !!note && isCollectableNote(note) && note.fulfillmentStatus!=='pedido' && (info?.saldo||0)>0.004;
+  return !!note && !isConsignmentNote(note) && (info?.saldo||0)>0.004;
 }
 function noteAbonoLabel(a){
   return `Abono ${fmtDate(a.date)}${PAY_METHOD_LABELS[a.method]?` · ${PAY_METHOD_LABELS[a.method]}`:''}`;
@@ -2838,7 +2843,7 @@ function drawNoteTicket(note, logo){
   row('TOTAL', fmt(note.total), 22, '900', '900');
   row('Pago inicial', fmt(note.paid||0));
   if(t.methodLabel) row('Forma de pago', t.methodLabel);
-  const abonos = (!t.isConsignment && !t.isOrder) ? (t.info.abonos||[]) : [];
+  const abonos = !t.isConsignment ? (t.info.abonos||[]) : [];
   if(abonos.length){
     rule('dashed',1,4,4);
     font(12,'700'); ctx.textAlign='left'; y += 12; ctx.fillText('ABONOS', PAD, y); y += 4;
@@ -2860,7 +2865,7 @@ function drawNoteTicket(note, logo){
   statusLines.forEach((line,i)=>ctx.fillText(line, W/2, y+8+15+i*19));
   y += boxH + 4;
   if(t.isConsignment && !t.isOrder){ center('Mercancía entregada en consignación.', 12, '400', 2); center('No genera adeudo hasta convertirse en venta.', 12, '400', 2); }
-  if(t.isOrder){ center('Pedido por entregar.', 12, '400', 2); center('Se cobra al momento de la entrega.', 12, '400', 2); }
+  if(t.isOrder){ center('Pedido por entregar.', 12, '400', 2); center(abonos.length?'El restante se cobra al momento de la entrega.':'Se cobra al momento de la entrega.', 12, '400', 2); }
   if(note.notes){
     rule();
     font(14,'700'); ctx.textAlign='left'; y += 14; ctx.fillText('Observaciones:', PAD, y); y += 4;
@@ -3017,7 +3022,7 @@ function printNoteTicket(id,width='80'){
     ${methodLabel?`<tr><td>Forma de pago</td><td>${esc(methodLabel)}</td></tr>`:''}
     ${!isConsignment&&!isOrder&&!(info.abonos||[]).length?`<tr><td>Saldo</td><td>${fmt(info.saldo||0)}</td></tr>`:''}
   </tbody></table>
-  ${!isConsignment&&!isOrder&&(info.abonos||[]).length?`<div class="rule"></div>
+  ${!isConsignment&&(info.abonos||[]).length?`<div class="rule"></div>
   <div class="label">ABONOS</div>
   <table class="totals"><tbody>
     ${(info.abonos||[]).map(a=>`<tr><td>${esc(noteAbonoLabel(a))}</td><td>-${fmt(a.amount)}</td></tr>`).join('')}
@@ -3026,7 +3031,7 @@ function printNoteTicket(id,width='80'){
   </tbody></table>`:''}
   <div class="status">${esc(statusText)}</div>
   ${isConsignment?`<div class="notice">Mercancía entregada en consignación.<br>No genera adeudo hasta convertirse en venta.</div>`:''}
-  ${isOrder?`<div class="notice">Pedido por entregar.<br>Se cobra al momento de la entrega.</div>`:''}
+  ${isOrder?`<div class="notice">Pedido por entregar.<br>${(info.abonos||[]).length?'El restante se cobra al momento de la entrega.':'Se cobra al momento de la entrega.'}</div>`:''}
   ${note.notes?`<div class="rule"></div><div class="label">Observaciones:</div><div class="notes">${esc(note.notes)}</div>`:''}
   <div class="rule"></div>
   <div class="footer"><strong>Gracias por su preferencia</strong>SalsaMix</div>
