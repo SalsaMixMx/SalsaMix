@@ -2115,6 +2115,7 @@ function renderClientDetail(id){
           <div class="tl-date">${fmtDate(p.date)}</div>
           <div class="tl-head"><span>${p.noteId?`Abono a nota ${esc(noteFolio(notes.find(x=>x.id===p.noteId)||{id:p.noteId}))}`:'Pago recibido'}</span><span class="mono" style="color:var(--green);">+${fmt(p.amount)}</span></div>
           <div class="tl-sub">${paymentMethodLabel(p.method)}${p.notes?` · ${esc(p.notes)}`:''}</div>
+          ${isAdmin()?`<button class="btn btn-outline btn-sm" style="margin-top:6px;color:var(--red);" onclick="event.stopPropagation();confirmDeletePayment('${p.id}')">🗑 Borrar pago</button>`:''}
         </div>`;
       } else {
         const v=item.data;
@@ -2683,7 +2684,7 @@ function modalNoteDetail(){
     <div class="total-strip"><span>${isConsignment?'Cobrado':'Pagado en la venta'}</span><span class="mono">${fmt(n.paid||0)}${(Number(n.paid)||0)>0&&PAY_METHOD_LABELS[n.paidMethod]?` · ${PAY_METHOD_LABELS[n.paidMethod]}`:''}</span></div>
     ${isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">Este registro es un pedido. No genera adeudo hasta que haya inventario y se marque como surtido, pero puedes registrar anticipos.</div>`:''}
     ${isConsignment&&!isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">La mercancía está en consignación. No genera adeudo hasta convertirla en venta.</div>`:''}
-    ${noteAbonosDetailHTML(info)}
+    ${noteAbonosDetailHTML(info, n.id)}
     <div class="total-strip"><span>Estado</span><span class="mono" style="color:${statusColor};">${statusLabel}</span></div>
     <div class="total-strip"><span>${isConsignment?'Saldo exigible':'Restante de esta nota'}</span><span class="mono ${(!isConsignment&&info.saldo>0.004)?'owed':'clear'}">${isConsignment?'No genera adeudo':(info.saldo>0.004?fmt(info.saldo):'Cubierto')}</span></div>
     ${n.notes?`<div class="hint" style="margin-top:8px;">${esc(n.notes)}</div>`:''}
@@ -2706,14 +2707,14 @@ function canAddNoteAbono(note, info){
 function noteAbonoLabel(a){
   return `Abono ${fmtDate(a.date)}${PAY_METHOD_LABELS[a.method]?` · ${PAY_METHOD_LABELS[a.method]}`:''}`;
 }
-function noteAbonosDetailHTML(info){
+function noteAbonosDetailHTML(info, noteId){
   const abonos = info?.abonos || [];
   if(!abonos.length) return '';
   return `
     <div style="margin-top:10px;font-weight:700;font-size:13.5px;">Abonos a esta nota</div>
     ${abonos.map(a=>`<div class="row-between" style="padding:5px 0;border-bottom:1px dashed var(--paper-line);font-size:13.5px;">
       <span>${esc(noteAbonoLabel(a))}${a.direct?'':' <span class="meta">(abono a cuenta)</span>'}</span>
-      <span class="mono" style="color:var(--green);">-${fmt(a.amount)}</span>
+      <span class="mono" style="color:var(--green);">-${fmt(a.amount)}${isAdmin()?` <button class="btn btn-outline btn-sm" style="padding:2px 8px;margin-left:6px;color:var(--red);" title="Borrar abono" onclick="confirmDeletePayment('${a.paymentId}','${noteId}')">🗑</button>`:''}</span>
     </div>`).join('')}
     <div class="total-strip"><span>Total abonado</span><span class="mono">${fmt(info.allocated)}</span></div>`;
 }
@@ -3164,6 +3165,22 @@ function confirmDeleteNote(id){
   });
 }
 
+function confirmDeletePayment(paymentId, returnNoteId){
+  if(!isAdmin()){ showToast('Solo el administrador puede borrar pagos'); return; }
+  const pay = payments.find(x=>x.id===paymentId);
+  if(!pay){ showToast('No se encontró el pago'); return; }
+  const client = getClient(pay.clientId);
+  const note = pay.noteId ? notes.find(n=>n.id===pay.noteId) : null;
+  const back = () => returnNoteId ? openNoteDetail(returnNoteId) : closeModal();
+  openModal('confirm', {
+    title:'Borrar pago',
+    body:`Se borrará el pago de ${fmt(pay.amount)} (${paymentMethodLabel(pay.method)}, ${fmtDate(pay.date)}) de ${esc(client?client.name:'este cliente')}${note?`, abonado a la nota ${esc(noteFolio(note))}`:''}. El saldo vuelve a subir por ese monto. Queda registrado en la nube como cancelado.`,
+    confirmLabel:'Sí, borrar pago',
+    onConfirm: () => { deletePayment(paymentId); renderApp(); back(); showToast('Pago borrado'); },
+    onCancel: back,
+  });
+}
+
 /* --- Corte de caja (5.1) --- */
 function openCashCut(){ openModal('cashCut',{ date:todayISO(), sellerId: isAdmin() ? 'todos' : (currentUser?.uid||'') }); }
 function cashCutData(date, sellerId){
@@ -3583,16 +3600,18 @@ async function toggleSellerActive(uid, active){
 function modalConfirm(){
   const p = state.modal.payload;
   window.__confirmAction = p.onConfirm;
+  window.__cancelAction = p.onCancel || null;
   return `
-    <div class="modal-title"><span>${esc(p.title)}</span><button onclick="closeModal()">✕</button></div>
+    <div class="modal-title"><span>${esc(p.title)}</span><button onclick="runCancelAction()">✕</button></div>
     <div style="font-size:14px;line-height:1.5;">${p.body}</div>
     <div class="btnrow">
-      <button class="btn btn-outline btn-block" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-outline btn-block" onclick="runCancelAction()">Cancelar</button>
       <button class="btn btn-danger btn-block" onclick="runConfirmAction()">${esc(p.confirmLabel||'Sí, eliminar')}</button>
     </div>
   `;
 }
 function runConfirmAction(){ if(window.__confirmAction) window.__confirmAction(); }
+function runCancelAction(){ if(window.__cancelAction) window.__cancelAction(); else closeModal(); }
 
 document.addEventListener('click', (event)=>{
   if(state.topMenuOpen && !event.target.closest('.header-topline')) closeTopMenu();

@@ -25,3 +25,4 @@
 - El detalle, el ticket en imagen, el ticket impreso (58/80 mm) y el texto de WhatsApp muestran cada abono con su fecha y forma de pago, el total abonado y el **restante**.
 - Al crear la nota (pendiente o pedido) se puede capturar un abono; en pedidos queda como anticipo.
 - Los pagos generales a la cuenta del cliente siguen cubriendo las notas más antiguas y también aparecen en el ticket de la nota que cubren.
+- El administrador puede borrar un pago o abono registrado por error: en el historial del cliente (🗑 Borrar pago) o en la lista de abonos de la nota (🗑). Pide confirmación, el saldo se recalcula y el pago queda marcado como cancelado en la nube.
