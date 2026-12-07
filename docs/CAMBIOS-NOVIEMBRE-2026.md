@@ -19,3 +19,8 @@
 - Corte de caja, WhatsApp, filtros por periodo, búsqueda por folio y repetir último pedido.
 - Límite de crédito, antigüedad de saldos y resultado de la visita.
 - Alertas, merma, gráfica de ventas por día, metas por vendedor y exportar CSV.
+
+## Abonos a notas abiertas (diciembre 2026)
+- En el detalle de una nota con saldo aparece **💵 Registrar abono a esta nota**. El abono se aplica primero a esa nota; no puede ser mayor a lo que resta.
+- El detalle, el ticket en imagen, el ticket impreso (58/80 mm) y el texto de WhatsApp muestran cada abono con su fecha y forma de pago, el total abonado y el **restante**.
+- Los pagos generales a la cuenta del cliente siguen cubriendo las notas más antiguas y también aparecen en el ticket de la nota que cubren.

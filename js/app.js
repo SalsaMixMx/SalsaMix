@@ -736,30 +736,54 @@ function restoreInventoryForNote(noteId, date, reason='Devolución por nota canc
 }
 function totalAdeudoGlobal(){ return visibleClients().reduce((s,c)=>s+Math.max(0,balanceFor(c.id)),0); }
 
-/* Calcula, por cliente, cómo se van cubriendo sus notas más antiguas con los abonos
-   generales que ha hecho, para que una nota se marque "Pagada" en cuanto su saldo
-   quede cubierto (ya sea porque se pagó al momento o porque un abono posterior la cubrió). */
+/* Calcula, por cliente, cómo se van cubriendo sus notas con los abonos.
+   1) Los abonos hechos a una nota específica (payment.noteId) se aplican primero a esa nota.
+   2) Los abonos generales (y lo que sobre de un abono a nota) cubren las notas más antiguas.
+   Cada nota guarda la lista de abonos que la cubren para mostrarlos en el ticket. */
 function computeEffectiveNoteStatuses(){
   const m = getMemo();
   if(m.statusMap) return m.statusMap;
   const map = new Map();
+  const r2 = v => Math.round(v*100)/100;
   m.notesByClient.forEach((list, cid)=>{
     const clientNotes = list.filter(isCollectableNote).sort((a,b)=> (a.date||'').localeCompare(b.date||'') || a.id.localeCompare(b.id));
-    let pool = (m.paymentsByClient.get(cid)||[]).reduce((s,p)=>s+(Number(p.amount)||0),0);
-    clientNotes.forEach(n=>{
-      const basePaid = Number(n.paid)||0;
-      let remaining = Math.round((n.total - basePaid)*100)/100;
-      let allocated = 0;
-      if(remaining>0.004 && pool>0.004){
-        allocated = Math.min(pool, remaining);
-        pool = Math.round((pool-allocated)*100)/100;
-        remaining = Math.round((remaining-allocated)*100)/100;
+    const state = new Map(clientNotes.map(n=>[n.id, { remaining: r2((Number(n.total)||0) - (Number(n.paid)||0)), allocated:0, abonos:[] }]));
+    const clientPayments = (m.paymentsByClient.get(cid)||[]).slice().sort((a,b)=> (a.date||'').localeCompare(b.date||'') || String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+    const apply = (st, p, amount, direct) => {
+      st.remaining = r2(st.remaining-amount);
+      st.allocated = r2(st.allocated+amount);
+      st.abonos.push({ paymentId:p.id, date:p.date, amount:r2(amount), method:p.method, direct });
+    };
+    const general = [];
+    clientPayments.forEach(p=>{
+      let left = r2(Number(p.amount)||0);
+      const st = p.noteId ? state.get(p.noteId) : null;
+      if(st && st.remaining>0.004 && left>0.004){
+        const a = Math.min(left, st.remaining);
+        apply(st, p, a, true);
+        left = r2(left-a);
       }
-      const totalPaid = Math.round((basePaid+allocated)*100)/100;
+      if(left>0.004) general.push({ p, left });
+    });
+    general.forEach(g=>{
+      for(const n of clientNotes){
+        if(g.left<=0.004) break;
+        const st = state.get(n.id);
+        if(st.remaining<=0.004) continue;
+        const a = Math.min(g.left, st.remaining);
+        apply(st, g.p, a, false);
+        g.left = r2(g.left-a);
+      }
+    });
+    clientNotes.forEach(n=>{
+      const st = state.get(n.id);
+      const basePaid = Number(n.paid)||0;
+      const remaining = st.remaining;
+      const totalPaid = r2(basePaid+st.allocated);
       let status = 'pendiente';
       if(remaining<=0.004) status = 'pagada';
       else if(totalPaid>0.004) status = 'parcial';
-      map.set(n.id, { allocated: Math.max(0,allocated), totalPaid, saldo: Math.max(0,remaining), status, date:n.date });
+      map.set(n.id, { allocated: Math.max(0,st.allocated), totalPaid, saldo: Math.max(0,remaining), status, date:n.date, abonos: st.abonos });
     });
   });
   m.statusMap = map;
@@ -2084,7 +2108,7 @@ function renderClientDetail(id){
         const p = item.data;
         return `<div class="tl-item">
           <div class="tl-date">${fmtDate(p.date)}</div>
-          <div class="tl-head"><span>Pago recibido</span><span class="mono" style="color:var(--green);">+${fmt(p.amount)}</span></div>
+          <div class="tl-head"><span>${p.noteId?`Abono a nota ${esc(noteFolio(notes.find(x=>x.id===p.noteId)||{id:p.noteId}))}`:'Pago recibido'}</span><span class="mono" style="color:var(--green);">+${fmt(p.amount)}</span></div>
           <div class="tl-sub">${paymentMethodLabel(p.method)}${p.notes?` · ${esc(p.notes)}`:''}</div>
         </div>`;
       } else {
@@ -2635,12 +2659,13 @@ function modalNoteDetail(){
     <div class="total-strip"><span>${isConsignment?'Cobrado':'Pagado en la venta'}</span><span class="mono">${fmt(n.paid||0)}${(Number(n.paid)||0)>0&&PAY_METHOD_LABELS[n.paidMethod]?` · ${PAY_METHOD_LABELS[n.paidMethod]}`:''}</span></div>
     ${isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">Este registro es un pedido. No genera adeudo ni permite cobro hasta que haya inventario y se marque como surtido.</div>`:''}
     ${isConsignment&&!isOrder?`<div class="hint" style="background:#F8E8C7;padding:10px;border-radius:8px;margin-top:10px;">La mercancía está en consignación. No genera adeudo hasta convertirla en venta.</div>`:''}
-    ${info.allocated>0.004?`<div class="total-strip"><span>Abonos posteriores aplicados</span><span class="mono">${fmt(info.allocated)}</span></div>`:''}
+    ${noteAbonosDetailHTML(info)}
     <div class="total-strip"><span>Estado</span><span class="mono" style="color:${statusColor};">${statusLabel}</span></div>
-    <div class="total-strip"><span>${isConsignment?'Saldo exigible':'Saldo de esta nota'}</span><span class="mono ${(!isConsignment&&info.saldo>0.004)?'owed':'clear'}">${isConsignment?'No genera adeudo':(info.saldo>0.004?fmt(info.saldo):'Cubierto')}</span></div>
+    <div class="total-strip"><span>${isConsignment?'Saldo exigible':'Restante de esta nota'}</span><span class="mono ${(!isConsignment&&info.saldo>0.004)?'owed':'clear'}">${isConsignment?'No genera adeudo':(info.saldo>0.004?fmt(info.saldo):'Cubierto')}</span></div>
     ${n.notes?`<div class="hint" style="margin-top:8px;">${esc(n.notes)}</div>`:''}
     <div class="btnrow">
       ${isOrder?`<button class="btn btn-gold btn-block" onclick="fulfillOrder('${n.id}')">Surtir pedido</button>`:''}
+      ${canAddNoteAbono(n, info)?`<button class="btn btn-gold btn-block" onclick="openNoteAbonoForm('${n.id}')">💵 Registrar abono a esta nota</button>`:''}
       ${isConsignment&&!isOrder?`<button class="btn btn-primary btn-block" onclick="openConsignmentSettle('${n.id}')">Liquidar consignación (vendido / devuelto)</button>`:''}
       <button class="btn btn-primary btn-block" onclick="shareNoteTicket('${n.id}')">📲 Enviar ticket por WhatsApp</button>
       ${c?.phone?`<button class="btn btn-outline btn-block" onclick="sendNoteWhatsApp('${n.id}')">💬 Enviar solo texto</button>`:''}
@@ -2651,6 +2676,23 @@ function modalNoteDetail(){
   `;
 }
 const PAY_METHOD_LABELS = { efectivo:'Efectivo', transferencia:'Transferencia', tarjeta:'Tarjeta' };
+function canAddNoteAbono(note, info){
+  return !!note && isCollectableNote(note) && note.fulfillmentStatus!=='pedido' && (info?.saldo||0)>0.004;
+}
+function noteAbonoLabel(a){
+  return `Abono ${fmtDate(a.date)}${PAY_METHOD_LABELS[a.method]?` · ${PAY_METHOD_LABELS[a.method]}`:''}`;
+}
+function noteAbonosDetailHTML(info){
+  const abonos = info?.abonos || [];
+  if(!abonos.length) return '';
+  return `
+    <div style="margin-top:10px;font-weight:700;font-size:13.5px;">Abonos a esta nota</div>
+    ${abonos.map(a=>`<div class="row-between" style="padding:5px 0;border-bottom:1px dashed var(--paper-line);font-size:13.5px;">
+      <span>${esc(noteAbonoLabel(a))}${a.direct?'':' <span class="meta">(abono a cuenta)</span>'}</span>
+      <span class="mono" style="color:var(--green);">-${fmt(a.amount)}</span>
+    </div>`).join('')}
+    <div class="total-strip"><span>Total abonado</span><span class="mono">${fmt(info.allocated)}</span></div>`;
+}
 function noteTicketInfo(note){
   const client=getClient(note.clientId);
   const info=computeEffectiveNoteStatuses().get(note.id) || {
@@ -2688,7 +2730,7 @@ function loadTicketLogo(){
 }
 function ticketCacheKey(note){
   const info = computeEffectiveNoteStatuses().get(note.id);
-  return JSON.stringify([note.id, note.total, note.paid, note.paidMethod, note.fulfillmentStatus, note.notes, info?.saldo, (note.items||[]).length]);
+  return JSON.stringify([note.id, note.total, note.paid, note.paidMethod, note.fulfillmentStatus, note.notes, info?.saldo, (note.items||[]).length, (info?.abonos||[]).map(a=>[a.paymentId,a.amount])]);
 }
 function drawNoteTicket(note, logo){
   const t = noteTicketInfo(note);
@@ -2796,7 +2838,15 @@ function drawNoteTicket(note, logo){
   row('TOTAL', fmt(note.total), 22, '900', '900');
   row('Pago inicial', fmt(note.paid||0));
   if(t.methodLabel) row('Forma de pago', t.methodLabel);
-  if(!t.isConsignment && !t.isOrder) row('Saldo', fmt(t.info.saldo||0));
+  const abonos = (!t.isConsignment && !t.isOrder) ? (t.info.abonos||[]) : [];
+  if(abonos.length){
+    rule('dashed',1,4,4);
+    font(12,'700'); ctx.textAlign='left'; y += 12; ctx.fillText('ABONOS', PAD, y); y += 4;
+    abonos.forEach(a=>row(noteAbonoLabel(a), '-'+fmt(a.amount), 13, '400', '700'));
+    row('Total abonado', fmt(t.info.allocated||0));
+    rule('solid',2,4,4);
+    row('RESTANTE', fmt(t.info.saldo||0), 20, '900', '900');
+  }else if(!t.isConsignment && !t.isOrder) row('Saldo', fmt(t.info.saldo||0));
 
   // Estado
   y += 10;
@@ -2965,8 +3015,15 @@ function printNoteTicket(id,width='80'){
     <tr class="grand"><td>TOTAL</td><td>${fmt(note.total)}</td></tr>
     <tr><td>Pago inicial</td><td>${fmt(note.paid||0)}</td></tr>
     ${methodLabel?`<tr><td>Forma de pago</td><td>${esc(methodLabel)}</td></tr>`:''}
-    ${!isConsignment&&!isOrder?`<tr><td>Saldo</td><td>${fmt(info.saldo||0)}</td></tr>`:''}
+    ${!isConsignment&&!isOrder&&!(info.abonos||[]).length?`<tr><td>Saldo</td><td>${fmt(info.saldo||0)}</td></tr>`:''}
   </tbody></table>
+  ${!isConsignment&&!isOrder&&(info.abonos||[]).length?`<div class="rule"></div>
+  <div class="label">ABONOS</div>
+  <table class="totals"><tbody>
+    ${(info.abonos||[]).map(a=>`<tr><td>${esc(noteAbonoLabel(a))}</td><td>-${fmt(a.amount)}</td></tr>`).join('')}
+    <tr><td>Total abonado</td><td>${fmt(info.allocated||0)}</td></tr>
+    <tr class="grand"><td>RESTANTE</td><td>${fmt(info.saldo||0)}</td></tr>
+  </tbody></table>`:''}
   <div class="status">${esc(statusText)}</div>
   ${isConsignment?`<div class="notice">Mercancía entregada en consignación.<br>No genera adeudo hasta convertirse en venta.</div>`:''}
   ${isOrder?`<div class="notice">Pedido por entregar.<br>Se cobra al momento de la entrega.</div>`:''}
@@ -3216,7 +3273,8 @@ function sendNoteWhatsApp(id){
     (Number(note.discountAmount)||0)>0?`Descuento: -${fmt(note.discountAmount)}`:'',
     `*Total: ${fmt(note.total)}*`,
     (Number(note.paid)||0)>0?`Pagado: ${fmt(note.paid)}`:'',
-    !isConsignmentNote(note)&&info?(info.saldo>0.004?`Saldo de esta nota: ${fmt(info.saldo)}`:'Nota pagada ✅'):'',
+    ...(!isConsignmentNote(note)&&info&&(info.abonos||[]).length ? ['', '*Abonos:*', ...info.abonos.map(a=>`${noteAbonoLabel(a)}: ${fmt(a.amount)}`), `Total abonado: ${fmt(info.allocated)}`] : []),
+    !isConsignmentNote(note)&&info?(info.saldo>0.004?`*Restante: ${fmt(info.saldo)}*`:'Nota pagada ✅'):'',
     '',
     'Gracias por su preferencia.',
   ].filter((line,i,arr)=>line!=='' || (arr[i-1]!=='' && i>0));
@@ -3246,8 +3304,46 @@ function openPaymentForm(clientId){
   const first = visibleClients()[0];
   openModal('paymentForm', { clientId: clientId || (first?first.id:''), amount:'', method:'efectivo', date: todayISO(), notes:'' });
 }
+function openNoteAbonoForm(noteId){
+  const note = notes.find(n=>n.id===noteId);
+  if(!note){ showToast('No se encontró la nota'); return; }
+  const info = computeEffectiveNoteStatuses().get(note.id);
+  if(!canAddNoteAbono(note, info)){ showToast('Esta nota no tiene saldo pendiente'); return; }
+  openModal('paymentForm', { clientId: note.clientId, noteId: note.id, amount:'', method:'efectivo', date: todayISO(), notes:'' });
+}
 function modalPaymentForm(){
   const p = state.modal.payload;
+  if(p.noteId){
+    const note = notes.find(n=>n.id===p.noteId);
+    const info = note ? computeEffectiveNoteStatuses().get(note.id) : null;
+    if(!note || !info){ return `<div class="modal-title"><span>Abono a nota</span><button onclick="closeModal()">✕</button></div><div class="empty">Esta nota ya no existe.</div>`; }
+    const client = getClient(note.clientId);
+    return `
+    <div class="modal-title"><span>Abono a nota</span><button onclick="openNoteDetail('${note.id}')">✕</button></div>
+    <div class="meta">${esc(client?client.name:'(cliente eliminado)')} · ${fmtDate(note.date)}</div>
+    <div class="hint" style="margin-top:4px;">Folio: <strong class="mono">${esc(noteFolio(note))}</strong></div>
+    <div class="total-strip"><span>Total de la nota</span><span class="mono">${fmt(note.total)}</span></div>
+    <div class="total-strip"><span>Pagado hasta hoy</span><span class="mono">${fmt(info.totalPaid)}</span></div>
+    <div class="total-strip"><span>Restante</span><span class="mono owed">${fmt(info.saldo)}</span></div>
+    <input type="hidden" id="p-client" value="${esc(note.clientId)}">
+    <label>Monto del abono *</label>
+    <input type="number" id="p-amount" min="0" step="any" max="${info.saldo}" value="${esc(p.amount)}" placeholder="Máximo ${fmt(info.saldo)}" oninput="updateNoteAbonoPreview(${info.saldo})">
+    <div class="hint" id="p-abono-preview">Restante después del abono: ${fmt(info.saldo)}</div>
+    <label>Método de pago *</label>
+    <select id="p-method">
+      <option value="efectivo" ${p.method==='efectivo'?'selected':''}>Efectivo</option>
+      <option value="transferencia" ${p.method==='transferencia'?'selected':''}>Transferencia</option>
+      <option value="tarjeta" ${p.method==='tarjeta'?'selected':''}>Tarjeta</option>
+    </select>
+    <label>Fecha</label>
+    <input type="date" id="p-date" value="${p.date}">
+    <label>Notas (opcional)</label>
+    <textarea id="p-notes" placeholder="Ej. Abono en efectivo">${esc(p.notes)}</textarea>
+    <div class="btnrow">
+      <button class="btn btn-primary btn-block" onclick="submitPaymentForm()">Guardar abono</button>
+      <button class="btn btn-outline btn-block" onclick="openNoteDetail('${note.id}')">Volver a la nota</button>
+    </div>`;
+  }
   if(clients.length===0){
     return `<div class="modal-title"><span>Registrar pago</span><button onclick="closeModal()">✕</button></div>
       <div class="empty">Primero agrega un cliente.</div>`;
@@ -3275,7 +3371,16 @@ function modalPaymentForm(){
     </div>
   `;
 }
+function updateNoteAbonoPreview(saldo){
+  const el = document.getElementById('p-abono-preview'); if(!el) return;
+  const amount = Number(document.getElementById('p-amount').value)||0;
+  const rest = Math.round((saldo-amount)*100)/100;
+  el.textContent = rest< -0.004 ? `El abono no puede ser mayor a ${fmt(saldo)}` : `Restante después del abono: ${fmt(Math.max(0,rest))}`;
+  el.style.color = rest< -0.004 ? 'var(--red)' : '';
+}
 function submitPaymentForm(){
+  const noteId = state.modal?.payload?.noteId || null;
+  if(noteId) return submitNoteAbono(noteId);
   const clientId = document.getElementById('p-client').value;
   const amount = Math.round((Number(document.getElementById('p-amount').value)||0)*100)/100;
   const method = document.getElementById('p-method').value;
@@ -3290,6 +3395,26 @@ function submitPaymentForm(){
     closeModal(); renderApp();
     if(amount>balance+0.004) showToast(`Pago registrado. Queda saldo a favor de ${fmt(amount-Math.max(0,balance))}`);
     else showToast('Pago registrado');
+  });
+}
+
+function submitNoteAbono(noteId){
+  const note = notes.find(n=>n.id===noteId);
+  const info = note ? computeEffectiveNoteStatuses().get(note.id) : null;
+  if(!note || !info){ showToast('No se encontró la nota'); return; }
+  const amount = Math.round((Number(document.getElementById('p-amount').value)||0)*100)/100;
+  const method = document.getElementById('p-method').value;
+  const date = document.getElementById('p-date').value || todayISO();
+  const notesVal = document.getElementById('p-notes').value.trim();
+  if(!amount || amount<=0){ showToast('Ingresa un monto válido'); return; }
+  if(amount>info.saldo+0.004){ showToast(`El abono no puede ser mayor al restante de la nota (${fmt(info.saldo)})`); return; }
+  runOnce(()=>{
+    addPayment({ clientId: note.clientId, noteId: note.id, noteFolio: noteFolio(note), amount, method, date, notes: notesVal });
+    invalidateMemo();
+    const rest = computeEffectiveNoteStatuses().get(note.id)?.saldo || 0;
+    renderApp();
+    openNoteDetail(note.id);
+    showToast(rest>0.004 ? `Abono registrado. Restante ${fmt(rest)}` : 'Abono registrado. Nota pagada ✅');
   });
 }
 
