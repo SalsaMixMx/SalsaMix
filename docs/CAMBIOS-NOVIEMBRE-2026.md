@@ -23,4 +23,5 @@
 ## Abonos a notas abiertas (diciembre 2026)
 - En el detalle de una nota con saldo (también en pedidos por entregar, como anticipo) aparece **💵 Registrar abono a esta nota**. El abono se aplica primero a esa nota; no puede ser mayor a lo que resta.
 - El detalle, el ticket en imagen, el ticket impreso (58/80 mm) y el texto de WhatsApp muestran cada abono con su fecha y forma de pago, el total abonado y el **restante**.
+- Al crear la nota (pendiente o pedido) se puede capturar un abono; en pedidos queda como anticipo.
 - Los pagos generales a la cuenta del cliente siguen cubriendo las notas más antiguas y también aparecen en el ticket de la nota que cubren.

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'salsamix-abonos-20261207b';
+const CACHE_NAME = 'salsamix-abonos-20261207c';
 // Librerías externas con versión fija (Firebase y Leaflet). Se guardan en caché para que
 // la app pueda abrir sin internet aunque el navegador haya borrado su propia caché.
 const RUNTIME_CACHE = 'salsamix-libs-v1';

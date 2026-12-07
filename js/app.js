@@ -2316,7 +2316,7 @@ const CONSIGNMENT_STATUS_OPTIONS = {
 function setNoteStatus(status){
   syncNoteItemsFromDOM();
   state.modal.payload.status=status;
-  if(status!=='pendiente') state.modal.payload.paid=0;
+  if(status==='pagada') state.modal.payload.paid=0;
   renderModal();
 }
 function setNotePayMethod(method){
@@ -2451,12 +2451,12 @@ function noteStatusSection(p, total){
       <span class="status-text"><strong>${o.title}</strong><small>${o.help}</small></span>
       <span class="status-radio"></span>
     </button>`).join('');
-  const showMethod=!consignment && (p.status==='pagada' || p.status==='pendiente');
-  const methodChips=showMethod?`<label>${p.status==='pagada'?'¿Cómo pagó?':'Método del anticipo (si dejó algo)'}</label>
+  const showMethod=!consignment;
+  const methodChips=showMethod?`<label>${p.status==='pagada'?'¿Cómo pagó?':'Método del abono (si dejó algo)'}</label>
     <div class="chiprow">${Object.entries({efectivo:'💵 Efectivo',transferencia:'🏦 Transferencia',tarjeta:'💳 Tarjeta'}).map(([k,v])=>`<div class="chip ${p.payMethod===k?'on':''}" onclick="setNotePayMethod('${k}')">${v}</div>`).join('')}</div>`:'';
-  const partial=!consignment && p.status==='pendiente'?`<label>Anticipo recibido (opcional)</label>
-    <input type="number" id="n-paid" min="0" step="any" value="${esc(p.paid||'')}" placeholder="0.00">
-    <div class="hint">Lo que no pague queda como saldo del cliente.</div>`:'';
+  const partial=!consignment && (p.status==='pendiente' || p.status==='pedido')?`<label>💵 Abono recibido (opcional)</label>
+    <input type="number" id="n-paid" min="0" step="any" value="${esc(p.paid||'')}" placeholder="0.00" oninput="livePreviewTotal()">
+    <div class="hint" id="n-abono-preview">${p.status==='pedido'?'El abono queda como anticipo del pedido. El restante se cobra al entregar.':'Lo que no pague queda como saldo del cliente.'} Después puedes registrar más abonos desde la nota.</div>`:'';
   const paidNote=!consignment && p.status==='pagada'?`<div class="hint">Se registrará como pagado el total de la nota.</div>`:'';
   return `<label>¿Cómo queda esta nota? *</label>
     <div class="status-options">${cards}</div>
@@ -2499,6 +2499,16 @@ function livePreviewTotal(){
   if(discountValEl) discountValEl.textContent = '-' + fmt(discountAmount);
   const totalEl = document.getElementById('n-total-value');
   if(totalEl) totalEl.textContent = fmt(total);
+  const paidEl = document.getElementById('n-paid');
+  const previewEl = document.getElementById('n-abono-preview');
+  if(paidEl && previewEl){
+    const abono = Number(paidEl.value)||0;
+    const rest = Math.round((total-abono)*100)/100;
+    if(abono>0){
+      previewEl.textContent = rest< -0.004 ? `El abono no puede ser mayor al total (${fmt(total)})` : `Restante después del abono: ${fmt(Math.max(0,rest))}`;
+      previewEl.style.color = rest< -0.004 ? 'var(--red)' : '';
+    }
+  }
 }
 function submitNoteForm(){
   syncNoteItemsFromDOM();
@@ -2530,7 +2540,7 @@ function submitNoteForm(){
     saleType: p.saleType==='consignacion' ? 'consignacion' : 'venta',
     status: p.status || 'pagada',
     paidMethod: p.payMethod || 'efectivo',
-    paid: (p.status==='pendiente') ? Math.max(0, Number(p.paid)||0) : 0,
+    paid: (p.status==='pendiente' || p.status==='pedido') ? Math.round(Math.max(0, Number(p.paid)||0)*100)/100 : 0,
     notes: (p.notes||'').trim(),
     clientDiscountPct: client ? Number(client.discount)||0 : 0,
     extraDiscountPct: Math.min(maxExtra, Math.max(0, rawExtra)),
@@ -2538,11 +2548,11 @@ function submitNoteForm(){
   const total = noteTotalFor(draft.items, draft.clientDiscountPct, draft.extraDiscountPct);
   if(draft.saleType==='consignacion') draft.paid = 0;
   else if(draft.status==='pagada') draft.paid = total;
-  if(draft.status==='pedido'){ runOnce(()=>saveNoteDraft(draft, 'order')); return; }
   if(draft.saleType==='venta' && draft.paid>total+0.004){
-    showToast(`El pago (${fmt(draft.paid)}) no puede ser mayor al total (${fmt(total)})`);
+    showToast(`El abono (${fmt(draft.paid)}) no puede ser mayor al total (${fmt(total)})`);
     return;
   }
+  if(draft.status==='pedido'){ runOnce(()=>saveNoteDraft(draft, 'order')); return; }
   const shortages = getStockShortages(items);
   if(shortages.length){
     // 3.5: el vendedor decide si vende lo disponible o deja todo como pedido.
@@ -2585,9 +2595,10 @@ function saveNoteDraft(draftIn, mode){
   const draft = {...draftBase, status};
   if(draftBase.saleType==='consignacion' || !(Number(draftBase.paid)>0 || status==='pagada')) delete draftBase.paidMethod;
   const client = getClient(draft.clientId);
-  let delivered = null, order = null;
+  let delivered = null, order = null, orderAbono = 0;
   if(mode==='order'){
     order = addNote({ ...draftBase, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false, consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
+    orderAbono = draft.saleType==='consignacion' ? 0 : (Number(draft.paid)||0);
   }else{
     let deliverItems = draft.items, orderItems = [];
     if(mode==='split'){
@@ -2610,18 +2621,26 @@ function saveNoteDraft(draftIn, mode){
         consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
       applyInventorySale(deliverItems, delivered.id, delivered.date);
     }
+    if(orderItems.length && draft.saleType==='venta' && draft.status!=='pagada'){
+      // Lo que se abonó de más sobre lo entregado queda como anticipo del pedido.
+      orderAbono = Math.round(Math.max(0, (Number(draft.paid)||0) - (delivered ? (Number(delivered.paid)||0) : 0))*100)/100;
+    }
     if(orderItems.length){
       order = addNote({ ...draftBase, items:orderItems, paid:0, fulfillmentStatus:'pedido', inventoryApplied:false,
         notes: [draft.notes, delivered?`Resto de la nota ${noteFolio(delivered)}`:''].filter(Boolean).join(' · '),
         consignmentStatus: draft.saleType==='consignacion' ? 'activa' : null });
     }
   }
+  if(order && orderAbono>0.004){
+    const orderTotal = Number(order.total)||noteTotalFor(order.items, draft.clientDiscountPct, draft.extraDiscountPct);
+    addPayment({ clientId: order.clientId, noteId: order.id, noteFolio: noteFolio(order), amount: Math.min(orderAbono, orderTotal), method: draftIn.paidMethod || 'efectivo', date: order.date || todayISO(), notes: '' });
+  }
   closeModal(); renderApp();
   const limit = Number(client?.creditLimit)||0;
   const overLimit = draft.saleType==='venta' && limit>0 && balanceFor(draft.clientId)>limit+0.004;
   let msg;
   if(delivered && order) msg = `Venta ${noteFolio(delivered)} guardada y pedido ${noteFolio(order)} por lo que faltó`;
-  else if(order) msg = draft.status==='pedido' ? `Pedido ${noteFolio(order)} guardado; se cobra al entregarlo` : (draft.saleType==='consignacion' ? 'Pedido en consignación guardado; falta inventario' : 'Pedido guardado sin cobrar; falta inventario');
+  else if(order) msg = draft.status==='pedido' ? (orderAbono>0.004 ? `Pedido ${noteFolio(order)} guardado con abono de ${fmt(orderAbono)}` : `Pedido ${noteFolio(order)} guardado; se cobra al entregarlo`) : (draft.saleType==='consignacion' ? 'Pedido en consignación guardado; falta inventario' : 'Pedido guardado sin cobrar; falta inventario');
   else if(draft.saleType==='consignacion') msg = 'Consignación guardada sin generar adeudo';
   else if(delivered && delivered.paid>=delivered.total-0.004) msg = `Nota ${noteFolio(delivered)} guardada como pagada`;
   else msg = `Nota ${noteFolio(delivered)} guardada con saldo pendiente`;
